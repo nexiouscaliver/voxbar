@@ -31,6 +31,7 @@ use chrono::{Local, TimeZone};
 use log::{debug, error, info, trace, warn};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tauri::image::Image;
@@ -1571,7 +1572,60 @@ fn unload_after_custom_label(base: &str, current: &ModelUnloadTimeout) -> String
     }
 }
 
+/// The icon is held in view for a meeting being recorded.
+static PINNED: AtomicBool = AtomicBool::new(false);
+
+/// Keep the icon in sight while a meeting is recorded, even when the user
+/// has it turned off. macOS drops the leftmost icons when the menu bar runs
+/// out of room, beside the notch most of all, and that is where a new icon
+/// goes, so it moves to the right end, and back afterwards.
+#[cfg(target_os = "macos")]
+pub fn pin_for_meeting(app: &AppHandle, pin: bool) {
+    use objc2_foundation::{NSString, NSUserDefaults};
+    /// Where macOS keeps the place of an app's first icon, counted from the
+    /// right. It is read when the icon is made.
+    const PLACE: &str = "NSStatusItem Preferred Position Item-0";
+    /// The right end. An odd value, to know our own if VoxBar quit during a
+    /// meeting and never put the icon back.
+    const RIGHT_END: f64 = 1.25;
+    /// The user's own place, to go back to.
+    static BEFORE: Mutex<Option<f64>> = Mutex::new(None);
+
+    let no_tray = app
+        .try_state::<crate::cli::CliArgs>()
+        .is_some_and(|args| args.no_tray);
+    if no_tray || PINNED.swap(pin, Ordering::SeqCst) == pin {
+        return;
+    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(tray) = handle.try_state::<TrayIcon>() else {
+            return;
+        };
+        let _ = tray.set_visible(false);
+        let defaults = NSUserDefaults::standardUserDefaults();
+        let place = NSString::from_str(PLACE);
+        let mut before = BEFORE.lock().unwrap_or_else(|e| e.into_inner());
+        if pin {
+            *before = defaults
+                .objectForKey(&place)
+                .map(|_| defaults.doubleForKey(&place))
+                .filter(|own| *own != RIGHT_END);
+            defaults.setDouble_forKey(RIGHT_END, &place);
+        } else if let Some(own) = before.take() {
+            defaults.setDouble_forKey(own, &place);
+        } else {
+            defaults.removeObjectForKey(&place);
+        }
+        set_tray_visibility(&handle, settings::get_settings(&handle).show_tray_icon);
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn pin_for_meeting(_app: &AppHandle, _pin: bool) {}
+
 pub fn set_tray_visibility(app: &AppHandle, visible: bool) {
+    let visible = visible || PINNED.load(Ordering::SeqCst);
     let tray = app.state::<TrayIcon>();
     if let Err(e) = tray.set_visible(visible) {
         error!("Failed to set tray visibility: {}", e);
@@ -1593,7 +1647,8 @@ pub fn recreate_tray_icon(app: &AppHandle) {
         .try_state::<crate::cli::CliArgs>()
         .map(|args| args.no_tray)
         .unwrap_or(false);
-    if no_tray || !settings::get_settings(app).show_tray_icon {
+    let wanted = settings::get_settings(app).show_tray_icon || PINNED.load(Ordering::SeqCst);
+    if no_tray || !wanted {
         return;
     }
     let Some(tray) = app.try_state::<TrayIcon>() else {

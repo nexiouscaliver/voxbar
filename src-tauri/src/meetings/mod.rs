@@ -747,6 +747,7 @@ impl MeetingManager {
         drop(recording);
         self.changed();
         pill::started(&self.app, watched);
+        crate::tray::pin_for_meeting(&self.app, true);
         // Ask now, not hours later when the reminder is due.
         #[cfg(target_os = "macos")]
         if self.settings().reminders {
@@ -797,6 +798,7 @@ impl MeetingManager {
         }
         self.paused.store(false, Ordering::SeqCst);
         pill::stopped(&self.app);
+        crate::tray::pin_for_meeting(&self.app, false);
         #[cfg(target_os = "macos")]
         crate::notify::withdraw(REMINDER);
         let id = meeting.id.clone();
