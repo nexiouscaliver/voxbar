@@ -2342,21 +2342,7 @@ impl TranscriptionManager {
                 // loadable device (a host without GPU access lists none).
                 let (backend, device) = match device_index {
                     Some(index) => (Backend::Auto, DeviceSelector::Index(index)),
-                    None => {
-                        let settings = get_settings(&self.app_handle);
-                        let accelerator = settings.transcribe_accelerator;
-                        match resolve_gpu_device(
-                            accelerator,
-                            settings.transcribe_gpu_device.as_deref(),
-                        ) {
-                            // Backend::Auto accepts an exact GPU device.
-                            Some(key) => (Backend::Auto, DeviceSelector::Key(key)),
-                            // Without a valid exact device, backend selection
-                            // handles the retired generic GPU state and host
-                            // CPU guard.
-                            None => (select_transcribe_backend(accelerator), DeviceSelector::Auto),
-                        }
-                    }
+                    None => preferred_device(&self.app_handle),
                 };
                 let requested_device = format!("{:?}", device);
                 let info = self
@@ -4548,6 +4534,41 @@ fn select_transcribe_backend_for_host(
         TranscribeAcceleratorSetting::Cpu => Backend::Cpu,
         TranscribeAcceleratorSetting::Auto | TranscribeAcceleratorSetting::Gpu => Backend::Auto,
     }
+}
+
+/// The backend and device the user's accelerator settings ask for.
+fn preferred_device(app: &AppHandle) -> (Backend, DeviceSelector) {
+    let settings = get_settings(app);
+    let accelerator = settings.transcribe_accelerator;
+    match resolve_gpu_device(accelerator, settings.transcribe_gpu_device.as_deref()) {
+        // Backend::Auto accepts an exact GPU device.
+        Some(key) => (Backend::Auto, DeviceSelector::Key(key)),
+        // Without a valid exact device, backend selection handles the retired
+        // generic GPU state and host CPU guard.
+        None => (select_transcribe_backend(accelerator), DeviceSelector::Auto),
+    }
+}
+
+/// How to load a model file under the user's accelerator settings, for
+/// engines other than the dictation one.
+pub fn settings_load_spec(app: &AppHandle, path: std::path::PathBuf) -> LoadSpec {
+    let (backend, device) = preferred_device(app);
+    LoadSpec {
+        path,
+        backend,
+        device,
+    }
+}
+
+/// Whether an engine on this machine may use the GPU at all.
+pub fn meeting_gpu_allowed() -> bool {
+    !transcribe_gpu_disabled_for_host()
+}
+
+/// A second engine, in its own process, so a long meeting transcription never
+/// evicts the dictation model or makes a dictation wait.
+pub fn meeting_engine() -> EngineSupervisor {
+    EngineSupervisor::new(meeting_gpu_allowed())
 }
 
 /// Resolve the user's persisted GPU choice to the device key the worker

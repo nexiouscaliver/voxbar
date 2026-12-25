@@ -27,7 +27,9 @@
     "companionTargetMac": "이 Mac",
     "companionTargetPhone": "휴대폰",
     "secureInputWarning": "⚠ Secure Input으로 단축키가 차단됨",
-    "postProcessPrompt": "후처리 프롬프트"
+    "postProcessPrompt": "후처리 프롬프트",
+    "meetingStart": "Start Recording Meeting",
+    "meetingStop": "Stop Recording Meeting"
   },
   "trayCopyOutcome": {
     "copied": "받아쓰기를 클립보드에 복사했습니다.",
@@ -43,6 +45,7 @@
     "postProcessing": "후처리",
     "enableInAdvancedHint": "고급에서 사용 설정",
     "history": "히스토리",
+    "meetings": "Meetings",
     "debug": "디버그",
     "about": "정보",
     "notifications": "알림",
@@ -1476,5 +1479,93 @@
     "historyEmpty": "이 휴대폰의 받아쓰기가 여기에 표시됩니다.",
     "stateMicBlocked": "마이크가 차단됨",
     "micBlockedRetry": "마이크가 차단됨. 다시 시도하려면 탭하세요."
+  },
+  "meetings": {
+    "title": "Meetings",
+    "description": "Records everything your Mac plays, from any app, plus your microphone. Speakers, headphones and AirPods all work.",
+    "unsupported": "Recording meetings needs an Apple silicon Mac with macOS 14.2 or later.",
+    "start": "Start recording",
+    "stop": "Stop recording",
+    "starting": "Starting…",
+    "stopping": "Saving…",
+    "recording": "Recording",
+    "consent": "Let everyone on the call know it is being recorded.",
+    "you": "Your microphone",
+    "call": "Call audio",
+    "micProblem": "Microphone not recording: {{error}}",
+    "systemProblem": "Call audio not recording: {{error}}",
+    "writeProblem": "Recording stopped, the audio could not be saved: {{error}}",
+    "liveProblem": "Live transcript unavailable: {{error}}. The recording is not affected.",
+    "systemSilent": "No call audio heard yet. If someone is already talking, allow VoxBar under System Settings > Privacy & Security > Screen & System Audio Recording, then start again.",
+    "live": {
+      "title": "Live transcript",
+      "waiting": "Waiting for someone to speak…",
+      "rough": "Rough live transcript. Transcribe the meeting for the accurate version."
+    },
+    "settings": {
+      "title": "Transcription",
+      "model": "Meeting model",
+      "modelDescription": "Used after the meeting. Pick for accuracy, speed does not matter here.",
+      "language": "Language",
+      "languageDescription": "The language spoken in your meetings.",
+      "languageAuto": "Automatic",
+      "speakers": "Separate speakers",
+      "speakersDescription": "Work out who said what on the other side of the call. Works best in English and Chinese.",
+      "live": "Live transcript",
+      "liveDescription": "Also show a rough transcript during the meeting, using a small model.",
+      "liveModel": "Live model",
+      "liveModelDescription": "Runs during the call, so pick a small, fast one.",
+      "accuracy": "accuracy {{score}}",
+      "notDownloaded": "not downloaded",
+      "download": "Download {{name}} ({{size}})",
+      "downloading": "Downloading {{name}}: {{percent}}%"
+    },
+    "list": {
+      "title": "Recordings",
+      "empty": "No meetings recorded yet.",
+      "untitled": "Meeting on {{date}}",
+      "interrupted": "Recovered after an interruption",
+      "transcribed": "Transcribed",
+      "recorded": "Not transcribed yet"
+    },
+    "detail": {
+      "back": "All meetings",
+      "rename": "Rename meeting",
+      "transcribe": "Transcribe",
+      "again": "Transcribe again",
+      "cancel": "Cancel",
+      "copy": "Copy transcript",
+      "copied": "Copied",
+      "folder": "Open folder",
+      "delete": "Delete",
+      "deleteConfirm": "Delete this meeting, its recording and its transcript? This cannot be undone.",
+      "deleteTitle": "Delete meeting",
+      "renameSpeaker": "Rename {{name}}",
+      "speakersHint": "Click a name to rename that speaker everywhere.",
+      "noSpeech": "No speech was found in this recording.",
+      "model": "Transcribed with {{model}}",
+      "skipped": "Some parts could not be transcribed: {{count}}.",
+      "failed": "Transcription failed: {{error}}",
+      "saveName": "Save name"
+    },
+    "speaker": {
+      "me": "Me",
+      "others": "Others",
+      "numbered": "Speaker {{number}}"
+    },
+    "stage": {
+      "listening": "Finding speech…",
+      "speakers": "Working out who is speaking…",
+      "transcribing": "Transcribing: {{percent}}%",
+      "paused": "Paused while recording"
+    },
+    "errors": {
+      "low-disk": "Less than 1 GB of disk space is free. Free some space before recording.",
+      "model-missing": "Download the meeting model first.",
+      "speaker-model-missing": "Download the speaker model first, or turn off Separate speakers.",
+      "memory": "Not enough free memory for this model. Close some apps or pick a smaller model.",
+      "busy": "Another meeting is being transcribed.",
+      "recording": "Stop the current recording first."
+    }
   }
 }

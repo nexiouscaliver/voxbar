@@ -723,6 +723,37 @@
 
     // --- models ---
     get_available_models: () => clone(state.models),
+    get_meeting_state: () => ({
+      supported: true,
+      recording: null,
+      live: false,
+      live_lines: [],
+      job: null,
+      settings: {
+        model: PARAKEET_ID,
+        language: "auto",
+        separate_speakers: true,
+        live_enabled: false,
+        live_model: PARAKEET_ID,
+      },
+      speaker_model: null,
+    }),
+    list_meetings: () => [
+      {
+        id: "2026-10-12-093000",
+        title: "Weekly product sync",
+        started_at: 1791797400,
+        duration_ms: 2_745_000,
+        status: "transcribed",
+        interrupted: false,
+        mic_heard: true,
+        system_heard: true,
+        error: null,
+        model: "Parakeet Unified EN 0.6B",
+        skipped: 0,
+        speaker_names: {},
+      },
+    ],
     get_model_info: (args) => {
       const id = args.modelId ?? args.model_id;
       return clone(state.models.find((m) => m.id === id) ?? null);

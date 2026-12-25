@@ -1,0 +1,672 @@
+//! Meetings: record everything the Mac plays plus the microphone, then turn
+//! the recording into an attributed transcript with a high-quality model
+//! whenever the user asks.
+//!
+//! - `capture`: the recording itself. Nothing else may slow or stop it.
+//! - `live`: the optional rough transcript during the meeting.
+//! - `pipeline`: the quality pass afterwards.
+//! - `align`: the pure logic the two passes share.
+//!
+//! Each meeting is a plain folder under `<app data>/meetings`, apart from
+//! dictation history and its retention rules: only the user deletes one.
+
+mod align;
+mod capture;
+pub mod commands;
+mod live;
+mod pipeline;
+mod store;
+
+use crate::engine_supervisor::{EngineSupervisor, LoadSpec};
+use crate::managers::model::{effective_language, EngineType, ModelInfo, ModelManager};
+use crate::managers::transcription::{meeting_engine, settings_load_spec};
+use crate::settings::get_settings;
+use capture::{Capture, CaptureStatus};
+use live::Live;
+use log::{error, info, warn};
+use pipeline::{Cancelled, Job, Plan, Stage};
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use store::Store;
+use tauri::{AppHandle, Manager};
+use tauri_specta::Event;
+
+pub const SPEAKER_ME: &str = "me";
+pub const SPEAKER_OTHERS: &str = "others";
+/// The model that tells voices apart.
+pub const SPEAKER_MODEL_REPO: &str = "handy-computer/moss-transcribe-diarize-gguf";
+const DEFAULT_MODEL_REPO: &str = "handy-computer/cohere-transcribe-03-2026-gguf";
+const DEFAULT_LIVE_MODEL_REPO: &str = "handy-computer/parakeet-unified-en-0.6b-gguf";
+/// About four hours of recording.
+#[cfg(unix)]
+const MIN_FREE_BYTES: u64 = 1 << 30;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(default)]
+pub struct MeetingSettings {
+    /// Model for the transcript after the meeting. Empty: the default.
+    pub model: String,
+    /// `"auto"` or a language code.
+    pub language: String,
+    pub separate_speakers: bool,
+    pub live_enabled: bool,
+    /// Small model for the live view. Empty: the default.
+    pub live_model: String,
+}
+
+impl Default for MeetingSettings {
+    fn default() -> Self {
+        Self {
+            model: String::new(),
+            language: "auto".into(),
+            separate_speakers: true,
+            live_enabled: false,
+            live_model: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum MeetingStatus {
+    Recording,
+    Recorded,
+    Transcribed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct Meeting {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    /// Unix seconds.
+    pub started_at: i64,
+    pub duration_ms: u64,
+    pub status: MeetingStatus,
+    /// VoxBar quit or crashed mid-recording; the audio up to then is kept.
+    #[serde(default)]
+    pub interrupted: bool,
+    #[serde(default)]
+    pub mic_heard: bool,
+    #[serde(default)]
+    pub system_heard: bool,
+    /// Why the last transcription attempt failed.
+    #[serde(default)]
+    pub error: Option<String>,
+    /// Name of the model that wrote the transcript.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Clips the model could not transcribe.
+    #[serde(default)]
+    pub skipped: u32,
+    /// Names the user gave speakers, by speaker key.
+    #[serde(default)]
+    pub speaker_names: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TranscriptLine {
+    /// `me`, `others`, or `s1`, `s2`, ...
+    pub speaker: String,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct MeetingDetail {
+    pub meeting: Meeting,
+    pub lines: Vec<TranscriptLine>,
+    /// The rough live transcript, shown until the real one exists.
+    pub live_lines: Vec<TranscriptLine>,
+    pub markdown: String,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct MeetingProgress {
+    pub id: String,
+    pub stage: Stage,
+    pub done: u32,
+    pub total: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct MeetingState {
+    pub supported: bool,
+    pub recording: Option<Meeting>,
+    pub live: bool,
+    pub live_lines: Vec<TranscriptLine>,
+    pub job: Option<MeetingProgress>,
+    pub settings: MeetingSettings,
+    /// Id of the model that tells voices apart.
+    pub speaker_model: Option<String>,
+}
+
+/// Something in [`MeetingState`] or the meeting list changed.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct MeetingsChangedEvent;
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct MeetingLevelEvent {
+    pub elapsed_ms: u64,
+    pub mic_level: f32,
+    pub system_level: f32,
+    pub mic_heard: bool,
+    pub system_heard: bool,
+    pub mic_name: Option<String>,
+    pub mic_error: Option<String>,
+    pub system_error: Option<String>,
+    pub write_error: Option<String>,
+    pub live_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct MeetingLiveEvent {
+    pub lines: Vec<TranscriptLine>,
+}
+
+struct Recording {
+    meeting: Meeting,
+    capture: Capture,
+    live: Option<Live>,
+    live_lines: Arc<Mutex<Vec<TranscriptLine>>>,
+}
+
+struct Running {
+    progress: MeetingProgress,
+    cancelled: Arc<AtomicBool>,
+}
+
+pub struct MeetingManager {
+    app: AppHandle,
+    store: Store,
+    recording: Mutex<Option<Recording>>,
+    job: Mutex<Option<Running>>,
+    /// Holds the quality pass while a meeting is being recorded: the call
+    /// gets the whole machine.
+    paused: AtomicBool,
+    engine: OnceLock<EngineSupervisor>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Errors cross to the UI as codes it translates; anything else is shown
+/// as is.
+type Outcome<T> = Result<T, String>;
+
+pub fn init(app: &AppHandle) {
+    let root = match crate::portable::resolve_app_data(app, "meetings") {
+        Ok(root) => root,
+        Err(e) => {
+            error!("Meetings are unavailable, no app data directory: {e}");
+            return;
+        }
+    };
+    let store = Store::new(root);
+    store.recover();
+    app.manage(Arc::new(MeetingManager {
+        app: app.clone(),
+        store,
+        recording: Mutex::new(None),
+        job: Mutex::new(None),
+        paused: AtomicBool::new(false),
+        engine: OnceLock::new(),
+    }));
+}
+
+/// Close a recording in progress properly when VoxBar quits.
+pub fn shutdown(app: &AppHandle) {
+    if let Some(manager) = app.try_state::<Arc<MeetingManager>>() {
+        if let Some(running) = lock(&manager.job).as_ref() {
+            running.cancelled.store(true, Ordering::SeqCst);
+        }
+        if manager.is_recording() {
+            if let Err(e) = manager.stop() {
+                error!("Could not finish the meeting recording on quit: {e}");
+            }
+        }
+    }
+}
+
+/// Whether a meeting is being recorded; `None` where that is not possible.
+pub fn tray_state(app: &AppHandle) -> Option<bool> {
+    let manager = app.try_state::<Arc<MeetingManager>>()?;
+    // Not `is_recording`: this runs on the UI thread, and that lock is held
+    // while macOS shows a permission prompt.
+    capture::supported().then(|| manager.paused.load(Ordering::SeqCst))
+}
+
+/// The tray's Start/Stop item.
+pub fn toggle(app: &AppHandle) {
+    let Some(manager) = app.try_state::<Arc<MeetingManager>>() else {
+        return;
+    };
+    let manager = Arc::clone(&manager);
+    std::thread::spawn(move || {
+        let result = if manager.is_recording() {
+            manager.stop().map(|_| ())
+        } else {
+            manager.start()
+        };
+        if let Err(e) = result {
+            error!("Meeting toggle from the tray failed: {e}");
+            crate::show_main_window(&manager.app);
+        }
+    });
+}
+
+impl MeetingManager {
+    pub fn is_recording(&self) -> bool {
+        lock(&self.recording).is_some()
+    }
+
+    fn changed(&self) {
+        let _ = MeetingsChangedEvent.emit(&self.app);
+        let _ = crate::tray::update_tray_menu(&self.app);
+    }
+
+    fn models(&self) -> Arc<ModelManager> {
+        Arc::clone(&self.app.state::<Arc<ModelManager>>())
+    }
+
+    /// Settings with the empty model choices filled in.
+    pub fn settings(&self) -> MeetingSettings {
+        let mut settings = get_settings(&self.app).meetings;
+        let models = self.models();
+        if settings.model.is_empty() {
+            settings.model = model_in(&models, DEFAULT_MODEL_REPO).unwrap_or_default();
+        }
+        if settings.live_model.is_empty() {
+            settings.live_model = model_in(&models, DEFAULT_LIVE_MODEL_REPO).unwrap_or_default();
+        }
+        settings
+    }
+
+    pub fn save_settings(&self, meetings: MeetingSettings) {
+        let mut settings = get_settings(&self.app);
+        settings.meetings = meetings;
+        crate::settings::write_settings(&self.app, settings);
+        self.changed();
+    }
+
+    pub fn state(&self) -> MeetingState {
+        let (recording, live, live_lines) = match lock(&self.recording).as_ref() {
+            Some(r) => (
+                Some(r.meeting.clone()),
+                r.live.is_some(),
+                lock(&r.live_lines).clone(),
+            ),
+            None => (None, false, Vec::new()),
+        };
+        MeetingState {
+            supported: capture::supported(),
+            recording,
+            live,
+            live_lines,
+            job: lock(&self.job).as_ref().map(|j| j.progress.clone()),
+            settings: self.settings(),
+            speaker_model: model_in(&self.models(), SPEAKER_MODEL_REPO),
+        }
+    }
+
+    pub fn start(self: &Arc<Self>) -> Outcome<()> {
+        let mut recording = lock(&self.recording);
+        if recording.is_some() {
+            return Ok(());
+        }
+        #[cfg(unix)]
+        if self.store.free_bytes().is_some_and(|f| f < MIN_FREE_BYTES) {
+            return Err("low-disk".into());
+        }
+        let meeting = self.store.create().map_err(|e| format!("{e:#}"))?;
+        let folder = self.store.folder(&meeting.id)?;
+        let live_lines = Arc::new(Mutex::new(Vec::new()));
+        let live_error = Arc::new(Mutex::new(None));
+
+        // The live view is a bonus: whatever goes wrong with it, record.
+        let live = self.settings().live_enabled.then(|| {
+            self.start_live(
+                folder.clone(),
+                Arc::clone(&live_lines),
+                Arc::clone(&live_error),
+            )
+        });
+        let (live, live_audio) = match live {
+            Some(Ok((live, audio))) => (Some(live), Some(audio)),
+            Some(Err(e)) => {
+                warn!("Recording without live transcription: {e}");
+                *lock(&live_error) = Some(e);
+                (None, None)
+            }
+            None => (None, None),
+        };
+
+        let app = self.app.clone();
+        let manager = Arc::downgrade(self);
+        let stopping = AtomicBool::new(false);
+        let on_status = move |status: &CaptureStatus| {
+            let _ = level_event(status, lock(&live_error).clone()).emit(&app);
+            if status.write_error.is_some() && !stopping.swap(true, Ordering::SeqCst) {
+                // From another thread: stopping joins the one calling this.
+                if let Some(manager) = manager.upgrade() {
+                    std::thread::spawn(move || manager.stop());
+                }
+            }
+        };
+        let microphone = get_settings(&self.app).selected_microphone;
+        let capture = Capture::start(&folder, microphone.as_deref(), live_audio, on_status);
+        let capture = match capture {
+            Ok(capture) => capture,
+            Err(e) => {
+                if let Some(live) = live {
+                    std::thread::spawn(move || live.stop());
+                }
+                let _ = self.store.delete(&meeting.id);
+                return Err(format!("{e:#}"));
+            }
+        };
+        info!("Meeting {} started", meeting.id);
+        self.paused.store(true, Ordering::SeqCst);
+        *recording = Some(Recording {
+            meeting,
+            capture,
+            live,
+            live_lines,
+        });
+        drop(recording);
+        self.changed();
+        Ok(())
+    }
+
+    fn start_live(
+        &self,
+        folder: PathBuf,
+        lines: Arc<Mutex<Vec<TranscriptLine>>>,
+        error: Arc<Mutex<Option<String>>>,
+    ) -> Outcome<(Live, std::sync::mpsc::Sender<capture::LiveAudio>)> {
+        let settings = self.settings();
+        let (info, model) = self.model(&settings.live_model)?;
+        let app = self.app.clone();
+        Live::start(
+            model,
+            &self.vad_path()?,
+            language_for(&settings.language, &info),
+            crate::managers::transcription::meeting_gpu_allowed(),
+            move |all| {
+                *lock(&lines) = all.to_vec();
+                if let Err(e) = store::write_json(&folder.join(store::LIVE_FILE), &all) {
+                    warn!("Saving the live transcript failed: {e:#}");
+                }
+                let _ = MeetingLiveEvent {
+                    lines: all.to_vec(),
+                }
+                .emit(&app);
+            },
+            move |message| *lock(&error) = Some(message),
+        )
+        .map_err(|e| format!("{e:#}"))
+    }
+
+    pub fn stop(&self) -> Outcome<Option<String>> {
+        let Some(recording) = lock(&self.recording).take() else {
+            return Ok(None);
+        };
+        let mut meeting = recording.meeting;
+        let result = recording.capture.stop();
+        if let Some(live) = recording.live {
+            // Off this thread: a model still loading takes a while to stop.
+            std::thread::spawn(move || live.stop());
+        }
+        self.paused.store(false, Ordering::SeqCst);
+        let id = meeting.id.clone();
+        let saved = match result {
+            Ok(recorded) => {
+                meeting.duration_ms = recorded.duration_ms;
+                meeting.mic_heard = recorded.status.mic_heard;
+                meeting.system_heard = recorded.status.system_heard;
+                meeting.error = recorded.status.write_error;
+                meeting.status = MeetingStatus::Recorded;
+                info!("Meeting {id} stopped after {} ms", meeting.duration_ms);
+                self.store.save(&meeting).map_err(|e| format!("{e:#}"))
+            }
+            Err(e) => {
+                error!("Meeting {id} did not close cleanly, repairing: {e:#}");
+                self.store.recover();
+                Ok(())
+            }
+        };
+        self.changed();
+        saved.map(|()| Some(id))
+    }
+
+    pub fn transcribe(self: &Arc<Self>, id: &str) -> Outcome<()> {
+        if self.is_recording() {
+            return Err("recording".into());
+        }
+        let settings = self.settings();
+        let mut meeting = self.store.load(id)?;
+        let folder = self.store.folder(id)?;
+        let (info, model) = self.model(&settings.model)?;
+        let speaker_model = if settings.separate_speakers {
+            let id = model_in(&self.models(), SPEAKER_MODEL_REPO).ok_or("speaker-model-missing")?;
+            Some(self.model(&id).map_err(|_| "speaker-model-missing")?.1)
+        } else {
+            None
+        };
+        let app_settings = get_settings(&self.app);
+        if app_settings.memory_pressure_guard {
+            let needed = info.size_mb.saturating_mul(1024 * 1024) * 3 / 2;
+            let free = crate::memory::probe_availability().available_bytes;
+            if free.is_some_and(|free| free < needed) {
+                return Err("memory".into());
+            }
+        }
+        let plan = Plan {
+            mic: folder.join(capture::MIC_FILE),
+            system: folder.join(capture::SYSTEM_FILE),
+            vad: self.vad_path()?,
+            model,
+            speaker_model,
+            language: language_for(&settings.language, &info),
+            vocabulary: app_settings.custom_words,
+        };
+
+        let cancelled = Arc::new(AtomicBool::new(false));
+        {
+            let mut job = lock(&self.job);
+            if job.is_some() {
+                return Err("busy".into());
+            }
+            *job = Some(Running {
+                progress: MeetingProgress {
+                    id: id.to_string(),
+                    stage: Stage::Listening,
+                    done: 0,
+                    total: 0,
+                },
+                cancelled: Arc::clone(&cancelled),
+            });
+        }
+        self.changed();
+
+        let manager = Arc::clone(self);
+        let id = id.to_string();
+        std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let engine = manager.engine.get_or_init(meeting_engine);
+            let run = std::panic::AssertUnwindSafe(|| {
+                Job {
+                    engine,
+                    cancelled: &cancelled,
+                    paused: &manager.paused,
+                    progress: &|stage, done, total| {
+                        if let Some(job) = lock(&manager.job).as_mut() {
+                            job.progress.stage = stage;
+                            job.progress.done = done as u32;
+                            job.progress.total = total as u32;
+                        }
+                        let _ = MeetingsChangedEvent.emit(&manager.app);
+                    },
+                }
+                .run(plan)
+            });
+            let result = std::panic::catch_unwind(run)
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("transcription crashed")));
+            engine.unload();
+            // The title or speaker names may have changed meanwhile.
+            if let Ok(current) = manager.store.load(&id) {
+                meeting = current;
+            }
+            let saved = match result {
+                Ok(outcome) => {
+                    info!("Meeting {id} transcribed in {:.0?}", started.elapsed());
+                    meeting.status = MeetingStatus::Transcribed;
+                    meeting.model = Some(info.name);
+                    meeting.error = None;
+                    meeting.skipped = outcome.skipped as u32;
+                    // Speaker numbers are new on every run.
+                    meeting.speaker_names.retain(|key, _| key == SPEAKER_ME);
+                    manager.store.save_transcript(&meeting, &outcome.lines)
+                }
+                Err(e) if e.is::<Cancelled>() => Ok(()),
+                Err(e) => {
+                    error!("Meeting {id} transcription failed: {e:#}");
+                    meeting.error = Some(format!("{e:#}"));
+                    manager.store.save(&meeting)
+                }
+            };
+            if let Err(e) = saved {
+                error!("Saving meeting {id} failed: {e:#}");
+            }
+            *lock(&manager.job) = None;
+            manager.changed();
+        });
+        Ok(())
+    }
+
+    pub fn cancel_transcription(&self) {
+        if let Some(job) = lock(&self.job).as_ref() {
+            job.cancelled.store(true, Ordering::SeqCst);
+            if let Some(engine) = self.engine.get() {
+                engine.cancel();
+            }
+        }
+    }
+
+    pub fn list(&self) -> Vec<Meeting> {
+        let mut meetings = self.store.list();
+        meetings.retain(|m| m.status != MeetingStatus::Recording);
+        meetings
+    }
+
+    pub fn detail(&self, id: &str) -> Outcome<MeetingDetail> {
+        self.store.detail(id)
+    }
+
+    pub fn rename(&self, id: &str, title: &str) -> Outcome<()> {
+        self.edit(id, |meeting| meeting.title = title.trim().to_string())
+    }
+
+    pub fn rename_speaker(&self, id: &str, speaker: &str, name: &str) -> Outcome<()> {
+        self.edit(id, |meeting| {
+            let name = name.trim();
+            if name.is_empty() {
+                meeting.speaker_names.remove(speaker);
+            } else {
+                meeting.speaker_names.insert(speaker.into(), name.into());
+            }
+        })
+    }
+
+    fn edit(&self, id: &str, change: impl FnOnce(&mut Meeting)) -> Outcome<()> {
+        let mut meeting = self.store.load(id)?;
+        change(&mut meeting);
+        self.store.save(&meeting).map_err(|e| format!("{e:#}"))?;
+        self.changed();
+        Ok(())
+    }
+
+    pub fn delete(&self, id: &str) -> Outcome<()> {
+        if lock(&self.recording)
+            .as_ref()
+            .is_some_and(|r| r.meeting.id == id)
+        {
+            return Err("recording".into());
+        }
+        if lock(&self.job)
+            .as_ref()
+            .is_some_and(|j| j.progress.id == id)
+        {
+            return Err("busy".into());
+        }
+        self.store.delete(id)?;
+        self.changed();
+        Ok(())
+    }
+
+    pub fn folder(&self, id: &str) -> Outcome<PathBuf> {
+        self.store.folder(id)
+    }
+
+    fn model(&self, id: &str) -> Outcome<(ModelInfo, LoadSpec)> {
+        let models = self.models();
+        let info = models
+            .get_model_info(id)
+            .filter(|m| m.is_downloaded && matches!(m.engine_type, EngineType::TranscribeCpp))
+            .ok_or("model-missing")?;
+        let path = models.get_model_path(id).map_err(|e| e.to_string())?;
+        Ok((info, settings_load_spec(&self.app, path)))
+    }
+
+    fn vad_path(&self) -> Outcome<PathBuf> {
+        self.app
+            .path()
+            .resolve(
+                "resources/models/silero_vad_v4.onnx",
+                tauri::path::BaseDirectory::Resource,
+            )
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// The installed file of a repo when there is one, else its default file.
+fn model_in(models: &ModelManager, repo: &str) -> Option<String> {
+    let mut found: Vec<ModelInfo> = models
+        .get_available_models()
+        .into_iter()
+        .filter(|m| m.id == repo || m.id.strip_prefix(repo).is_some_and(|r| r.starts_with('/')))
+        .collect();
+    found.sort_by_key(|m| !m.is_downloaded);
+    found.into_iter().next().map(|m| m.id)
+}
+
+/// The language to ask for, or `None` to let the model detect it.
+fn language_for(wanted: &str, model: &ModelInfo) -> Option<String> {
+    let language = effective_language(
+        wanted,
+        &model.supported_languages,
+        model.supports_language_detection,
+    );
+    (language != "auto").then_some(language)
+}
+
+fn level_event(status: &CaptureStatus, live_error: Option<String>) -> MeetingLevelEvent {
+    MeetingLevelEvent {
+        elapsed_ms: status.elapsed_ms,
+        mic_level: status.mic_level,
+        system_level: status.system_level,
+        mic_heard: status.mic_heard,
+        system_heard: status.system_heard,
+        mic_name: status.mic_name.clone(),
+        mic_error: status.mic_error.clone(),
+        system_error: status.system_error.clone(),
+        write_error: status.write_error.clone(),
+        live_error,
+    }
+}

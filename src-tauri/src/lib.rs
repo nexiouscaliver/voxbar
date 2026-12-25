@@ -18,6 +18,7 @@ mod legacy_migration;
 mod llm_client;
 pub mod local_llm;
 mod managers;
+mod meetings;
 mod memory;
 mod notification_permission;
 mod number_format;
@@ -254,6 +255,9 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     // setting: an inert manager with no listener/threads until enabled.
     companion::init(app_handle);
 
+    // Also rescues a recording cut short by a crash or a forced quit.
+    meetings::init(app_handle);
+
     // KB-301: the stall watchdog (toggleable, default on). Probes the core
     // companion locks every few seconds ON THROWAWAY THREADS; a strand
     // becomes a logged error, a notification, and a self-restart instead
@@ -357,6 +361,7 @@ fn initialize_core_logic(app_handle: &AppHandle) {
                     log::error!("Failed to emit request-update-check: {err}");
                 }
             }
+            "meeting_toggle" => meetings::toggle(app),
             "copy_last_transcript" => {
                 tray::copy_last_transcript(app);
             }
@@ -1287,6 +1292,9 @@ pub fn run(cli_args: CliArgs) {
             // historically strandable (the v1.6.8 quit freeze); the fuse
             // guarantees the process always completes its exit.
             stall_watchdog::arm_exit_fuse();
+            // First after the fuse: a meeting being recorded is the one thing
+            // here that cannot be redone.
+            meetings::shutdown(app);
             // KB-151: quitting during an active mute_while_recording session
             // must not strand the macOS system output muted - restore the
             // snapshotted prior state (no-op when we did not mute). Best
@@ -1477,6 +1485,18 @@ fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::transcription::get_model_load_status,
             commands::transcription::unload_model_manually,
             commands::updater::log_update_decision,
+            meetings::commands::get_meeting_state,
+            meetings::commands::start_meeting,
+            meetings::commands::stop_meeting,
+            meetings::commands::list_meetings,
+            meetings::commands::get_meeting,
+            meetings::commands::transcribe_meeting,
+            meetings::commands::cancel_meeting_transcription,
+            meetings::commands::rename_meeting,
+            meetings::commands::rename_meeting_speaker,
+            meetings::commands::delete_meeting,
+            meetings::commands::open_meeting_folder,
+            meetings::commands::set_meeting_settings,
             commands::history::get_history_entries,
             commands::history::get_recent_companion_entries,
             commands::history::toggle_history_entry_saved,
@@ -1494,6 +1514,9 @@ fn build_specta_builder() -> Builder<tauri::Wry> {
         ])
         .events(collect_events![
             managers::history::HistoryUpdatePayload,
+            meetings::MeetingsChangedEvent,
+            meetings::MeetingLevelEvent,
+            meetings::MeetingLiveEvent,
             managers::transcription::StreamTextEvent,
             managers::transcription::StreamPhaseEvent,
             managers::transcription::OverlayNoticeEvent,

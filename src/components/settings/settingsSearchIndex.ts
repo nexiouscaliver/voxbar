@@ -91,6 +91,11 @@ const STATIC_INDEX: readonly SearchEntry[] = [
   { section: "notifications", key: "settings.notifications.log.title" },
 
   // Models
+  { section: "meetings", key: "meetings.title" },
+  { section: "meetings", key: "meetings.settings.model" },
+  { section: "meetings", key: "meetings.settings.language" },
+  { section: "meetings", key: "meetings.settings.speakers" },
+  { section: "meetings", key: "meetings.settings.live" },
   { section: "models", key: "sidebar.models" },
   { section: "models", key: "settings.models.title" },
   { section: "models", key: "settings.models.yourModels" },

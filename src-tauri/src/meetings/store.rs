@@ -1,0 +1,325 @@
+//! Meetings on disk. Each is a folder the user can open and keep:
+//! `meeting.json`, `me.wav`, `others.wav`, and once transcribed
+//! `transcript.json` and `transcript.md`.
+
+use super::capture::{repair_wav, MIC_FILE, SYSTEM_FILE};
+use super::{Meeting, MeetingDetail, MeetingStatus, TranscriptLine, SPEAKER_ME, SPEAKER_OTHERS};
+use anyhow::{Context, Result};
+use chrono::{Local, TimeZone};
+use log::{error, info, warn};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+const INFO_FILE: &str = "meeting.json";
+const TRANSCRIPT_FILE: &str = "transcript.json";
+const MARKDOWN_FILE: &str = "transcript.md";
+pub const LIVE_FILE: &str = "live.json";
+
+pub struct Store {
+    root: PathBuf,
+}
+
+impl Store {
+    pub fn new(root: PathBuf) -> Self {
+        Self { root }
+    }
+
+    /// The meeting's folder. Ids come back from the UI, so one that could
+    /// point outside the meetings folder is refused.
+    pub fn folder(&self, id: &str) -> Result<PathBuf, String> {
+        let safe = !id.is_empty() && id.chars().all(|c| c.is_ascii_digit() || c == '-');
+        if !safe {
+            return Err(format!("invalid meeting id: {id}"));
+        }
+        Ok(self.root.join(id))
+    }
+
+    pub fn create(&self) -> Result<Meeting> {
+        let now = Local::now();
+        fs::create_dir_all(&self.root)?;
+        let base = now.format("%Y-%m-%d-%H%M%S").to_string();
+        let mut id = base.clone();
+        let mut copy = 2;
+        while let Err(e) = fs::create_dir(self.root.join(&id)) {
+            if e.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(e).context("creating the meeting folder");
+            }
+            id = format!("{base}-{copy}");
+            copy += 1;
+        }
+        let meeting = Meeting {
+            id,
+            title: String::new(),
+            started_at: now.timestamp(),
+            duration_ms: 0,
+            status: MeetingStatus::Recording,
+            interrupted: false,
+            mic_heard: false,
+            system_heard: false,
+            error: None,
+            model: None,
+            skipped: 0,
+            speaker_names: BTreeMap::new(),
+        };
+        write_json(&self.root.join(&meeting.id).join(INFO_FILE), &meeting)?;
+        Ok(meeting)
+    }
+
+    pub fn load(&self, id: &str) -> Result<Meeting, String> {
+        read_json(&self.folder(id)?.join(INFO_FILE)).map_err(|e| format!("{e:#}"))
+    }
+
+    pub fn save(&self, meeting: &Meeting) -> Result<()> {
+        let folder = self.root.join(&meeting.id);
+        write_json(&folder.join(INFO_FILE), meeting)?;
+        // Names appear in the exported transcript too.
+        if let Ok(lines) = read_json::<Vec<TranscriptLine>>(&folder.join(TRANSCRIPT_FILE)) {
+            write_file(
+                &folder.join(MARKDOWN_FILE),
+                markdown(meeting, &lines).as_bytes(),
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn save_transcript(&self, meeting: &Meeting, lines: &[TranscriptLine]) -> Result<()> {
+        write_json(&self.root.join(&meeting.id).join(TRANSCRIPT_FILE), &lines)?;
+        self.save(meeting)
+    }
+
+    /// Newest first.
+    pub fn list(&self) -> Vec<Meeting> {
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return Vec::new();
+        };
+        let mut meetings: Vec<Meeting> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path().join(INFO_FILE);
+                if !path.exists() {
+                    return None;
+                }
+                read_json(&path)
+                    .inspect_err(|e| warn!("Skipping an unreadable meeting: {e:#}"))
+                    .ok()
+            })
+            .collect();
+        meetings.sort_by(|a, b| b.id.cmp(&a.id));
+        meetings
+    }
+
+    pub fn detail(&self, id: &str) -> Result<MeetingDetail, String> {
+        let folder = self.folder(id)?;
+        let meeting = self.load(id)?;
+        let lines: Vec<TranscriptLine> = if meeting.status == MeetingStatus::Transcribed {
+            read_json(&folder.join(TRANSCRIPT_FILE)).map_err(|e| format!("{e:#}"))?
+        } else {
+            Vec::new()
+        };
+        Ok(MeetingDetail {
+            markdown: markdown(&meeting, &lines),
+            live_lines: read_json(&folder.join(LIVE_FILE)).unwrap_or_default(),
+            meeting,
+            lines,
+        })
+    }
+
+    pub fn delete(&self, id: &str) -> Result<(), String> {
+        fs::remove_dir_all(self.folder(id)?).map_err(|e| e.to_string())
+    }
+
+    /// Rescue recordings that never got to finish.
+    pub fn recover(&self) {
+        for mut meeting in self.list() {
+            if meeting.status != MeetingStatus::Recording {
+                continue;
+            }
+            let folder = self.root.join(&meeting.id);
+            for file in [MIC_FILE, SYSTEM_FILE] {
+                match repair_wav(&folder.join(file)) {
+                    Ok(length) => meeting.duration_ms = meeting.duration_ms.max(length),
+                    Err(e) => warn!("Meeting {}: {file} not recovered: {e:#}", meeting.id),
+                }
+            }
+            meeting.status = MeetingStatus::Recorded;
+            meeting.interrupted = true;
+            meeting.mic_heard = true;
+            meeting.system_heard = true;
+            match self.save(&meeting) {
+                Ok(()) => info!("Recovered interrupted meeting {}", meeting.id),
+                Err(e) => error!("Meeting {} not recovered: {e:#}", meeting.id),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    pub fn free_bytes(&self) -> Option<u64> {
+        use std::os::unix::ffi::OsStrExt;
+        let mut path = self.root.as_path();
+        while !path.exists() {
+            path = path.parent()?;
+        }
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        // SAFETY: a valid C string and an out-pointer that is only read when
+        // the call reports success.
+        let stats = unsafe {
+            if libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) != 0 {
+                return None;
+            }
+            stats.assume_init()
+        };
+        #[allow(clippy::unnecessary_cast)]
+        Some(stats.f_bavail as u64 * stats.f_frsize as u64)
+    }
+}
+
+pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    write_file(path, &serde_json::to_vec_pretty(value)?)
+}
+
+/// Replace a file in one step, so a crash leaves the old one or the new one.
+fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    let partial = path.with_extension("partial");
+    let mut file =
+        fs::File::create(&partial).with_context(|| format!("writing {}", path.display()))?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    fs::rename(&partial, path).with_context(|| format!("writing {}", path.display()))
+}
+
+fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    serde_json::from_slice(&bytes).with_context(|| format!("reading {}", path.display()))
+}
+
+fn speaker_name(meeting: &Meeting, key: &str) -> String {
+    if let Some(name) = meeting.speaker_names.get(key) {
+        return name.clone();
+    }
+    match key {
+        SPEAKER_ME => "Me".into(),
+        SPEAKER_OTHERS => "Others".into(),
+        _ => format!("Speaker {}", key.trim_start_matches('s')),
+    }
+}
+
+fn clock(ms: i64) -> String {
+    let s = ms / 1000;
+    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+fn markdown(meeting: &Meeting, lines: &[TranscriptLine]) -> String {
+    let date = Local
+        .timestamp_opt(meeting.started_at, 0)
+        .single()
+        .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
+        .unwrap_or_default();
+    let title = if meeting.title.is_empty() {
+        format!("Meeting {date}")
+    } else {
+        meeting.title.clone()
+    };
+    let mut out = format!(
+        "# {title}\n\n- Date: {date}\n- Duration: {}\n",
+        clock(meeting.duration_ms as i64)
+    );
+    if let Some(model) = &meeting.model {
+        out.push_str(&format!("- Transcribed with: {model}\n"));
+    }
+    for line in lines {
+        out.push_str(&format!(
+            "\n**{}** [{}]\n{}\n",
+            speaker_name(meeting, &line.speaker),
+            clock(line.start_ms),
+            line.text
+        ));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("meetings"));
+        (dir, store)
+    }
+
+    #[test]
+    fn ids_cannot_leave_the_meetings_folder() {
+        let (_dir, store) = store();
+        for id in ["", "..", "../x", "/etc", "a/b", "."] {
+            assert!(store.folder(id).is_err(), "{id}");
+            assert!(store.delete(id).is_err(), "{id}");
+        }
+    }
+
+    #[test]
+    fn meetings_started_in_the_same_second_are_separate() {
+        let (_dir, store) = store();
+        let ids: Vec<_> = (0..3).map(|_| store.create().unwrap().id).collect();
+        assert_eq!(store.list().len(), 3);
+        assert!(ids.iter().all(|id| store.folder(id).is_ok()));
+    }
+
+    #[test]
+    fn interrupted_recording_is_recovered_once() {
+        let (_dir, store) = store();
+        let meeting = store.create().unwrap();
+        let folder = store.folder(&meeting.id).unwrap();
+        // A header that never learned its length, then two seconds of audio.
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut wav = hound::WavWriter::create(folder.join(SYSTEM_FILE), spec).unwrap();
+        wav.flush().unwrap();
+        drop(wav);
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(folder.join(SYSTEM_FILE))
+            .unwrap();
+        file.write_all(&[0; 64_000]).unwrap();
+
+        store.recover();
+        let recovered = store.load(&meeting.id).unwrap();
+        assert_eq!(recovered.status, MeetingStatus::Recorded);
+        assert!(recovered.interrupted);
+        assert_eq!(recovered.duration_ms, 2_000);
+    }
+
+    #[test]
+    fn renaming_a_speaker_updates_the_exported_transcript() {
+        let (_dir, store) = store();
+        let mut meeting = store.create().unwrap();
+        meeting.status = MeetingStatus::Transcribed;
+        let lines =
+            [("s1", 61_000, "Hello"), ("me", 65_000, "Hi")].map(|(s, at, text)| TranscriptLine {
+                speaker: s.into(),
+                start_ms: at,
+                end_ms: at + 1_000,
+                text: text.into(),
+            });
+        store.save_transcript(&meeting, &lines).unwrap();
+        let path = store.folder(&meeting.id).unwrap().join(MARKDOWN_FILE);
+        assert!(fs::read_to_string(&path)
+            .unwrap()
+            .contains("**Speaker 1** [00:01:01]\nHello"));
+
+        meeting.speaker_names.insert("s1".into(), "Priya".into());
+        store.save(&meeting).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("**Priya** [00:01:01]\nHello"));
+        assert!(text.contains("**Me** [00:01:05]\nHi"));
+        assert_eq!(store.detail(&meeting.id).unwrap().markdown, text);
+    }
+}

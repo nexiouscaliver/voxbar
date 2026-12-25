@@ -1,0 +1,116 @@
+//! Tauri commands for the Meetings page.
+
+use super::{Meeting, MeetingDetail, MeetingManager, MeetingSettings, MeetingState};
+use std::sync::Arc;
+use tauri::{AppHandle, State};
+use tauri_plugin_opener::OpenerExt;
+
+type Meetings<'a> = State<'a, Arc<MeetingManager>>;
+
+/// Opening audio devices and closing files can block.
+async fn blocking<T: Send + 'static>(
+    meetings: Meetings<'_>,
+    work: impl FnOnce(Arc<MeetingManager>) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let meetings = Arc::clone(&meetings);
+    tauri::async_runtime::spawn_blocking(move || work(meetings))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_meeting_state(meetings: Meetings<'_>) -> Result<MeetingState, String> {
+    blocking(meetings, |m| Ok(m.state())).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn start_meeting(meetings: Meetings<'_>) -> Result<(), String> {
+    blocking(meetings, |m| m.start()).await
+}
+
+/// Returns the finished meeting's id.
+#[tauri::command]
+#[specta::specta]
+pub async fn stop_meeting(meetings: Meetings<'_>) -> Result<Option<String>, String> {
+    blocking(meetings, |m| m.stop()).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_meetings(meetings: Meetings<'_>) -> Result<Vec<Meeting>, String> {
+    blocking(meetings, |m| Ok(m.list())).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_meeting(meetings: Meetings<'_>, id: String) -> Result<MeetingDetail, String> {
+    blocking(meetings, move |m| m.detail(&id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn transcribe_meeting(meetings: Meetings<'_>, id: String) -> Result<(), String> {
+    blocking(meetings, move |m| m.transcribe(&id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_meeting_transcription(meetings: Meetings<'_>) -> Result<(), String> {
+    meetings.cancel_transcription();
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn rename_meeting(
+    meetings: Meetings<'_>,
+    id: String,
+    title: String,
+) -> Result<(), String> {
+    blocking(meetings, move |m| m.rename(&id, &title)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn rename_meeting_speaker(
+    meetings: Meetings<'_>,
+    id: String,
+    speaker: String,
+    name: String,
+) -> Result<(), String> {
+    blocking(meetings, move |m| m.rename_speaker(&id, &speaker, &name)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_meeting(meetings: Meetings<'_>, id: String) -> Result<(), String> {
+    blocking(meetings, move |m| m.delete(&id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn open_meeting_folder(
+    app: AppHandle,
+    meetings: Meetings<'_>,
+    id: String,
+) -> Result<(), String> {
+    let folder = meetings.folder(&id)?;
+    app.opener()
+        .open_path(folder.to_string_lossy(), None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_meeting_settings(
+    meetings: Meetings<'_>,
+    settings: MeetingSettings,
+) -> Result<(), String> {
+    blocking(meetings, move |m| {
+        m.save_settings(settings);
+        Ok(())
+    })
+    .await
+}

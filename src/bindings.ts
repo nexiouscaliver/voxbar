@@ -1527,6 +1527,105 @@ async unloadModelManually() : Promise<Result<null, string>> {
 async logUpdateDecision(stage: string, detail: string | null) : Promise<void> {
     await TAURI_INVOKE("log_update_decision", { stage, detail });
 },
+async getMeetingState() : Promise<Result<MeetingState, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_meeting_state") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async startMeeting() : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("start_meeting") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Returns the finished meeting's id.
+ */
+async stopMeeting() : Promise<Result<string | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("stop_meeting") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async listMeetings() : Promise<Result<Meeting[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_meetings") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getMeeting(id: string) : Promise<Result<MeetingDetail, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_meeting", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async transcribeMeeting(id: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("transcribe_meeting", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cancelMeetingTranscription() : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cancel_meeting_transcription") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async renameMeeting(id: string, title: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("rename_meeting", { id, title }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async renameMeetingSpeaker(id: string, speaker: string, name: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("rename_meeting_speaker", { id, speaker, name }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async deleteMeeting(id: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("delete_meeting", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async openMeetingFolder(id: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("open_meeting_folder", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async setMeetingSettings(settings: MeetingSettings) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_meeting_settings", { settings }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async getHistoryEntries(cursor: number | null, limit: number | null) : Promise<Result<PaginatedHistory, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_history_entries", { cursor, limit }) };
@@ -1682,6 +1781,9 @@ async postPersistentNotice(body: string, code: string, target: string) : Promise
 
 export const events = __makeEvents__<{
 historyUpdatePayload: HistoryUpdatePayload,
+meetingLevelEvent: MeetingLevelEvent,
+meetingLiveEvent: MeetingLiveEvent,
+meetingsChangedEvent: MeetingsChangedEvent,
 overlayNoticeEvent: OverlayNoticeEvent,
 postProcessRunEvent: PostProcessRunEvent,
 postProcessSkipEvent: PostProcessSkipEvent,
@@ -1689,6 +1791,9 @@ streamPhaseEvent: StreamPhaseEvent,
 streamTextEvent: StreamTextEvent
 }>({
 historyUpdatePayload: "history-update-payload",
+meetingLevelEvent: "meeting-level-event",
+meetingLiveEvent: "meeting-live-event",
+meetingsChangedEvent: "meetings-changed-event",
 overlayNoticeEvent: "overlay-notice-event",
 postProcessRunEvent: "post-process-run-event",
 postProcessSkipEvent: "post-process-skip-event",
@@ -1757,7 +1862,7 @@ selected_channel?: number | null; clamshell_microphone?: string | null; selected
  * including deleting the seed, has an explicit key persisted and is never
  * clobbered or re-seeded.
  */
-custom_words?: string[]; model_unload_timeout?: ModelUnloadTimeout; memory_pressure_guard?: boolean; 
+custom_words?: string[]; meetings?: MeetingSettings; model_unload_timeout?: ModelUnloadTimeout; memory_pressure_guard?: boolean; 
 /**
  * Memory safety margin for the memory-pressure gate, in MB: free RAM
  * kept above the model's forecast footprint before the gate refuses a
@@ -2285,6 +2390,62 @@ export type LocalLlmModelStatus = { downloaded: boolean; downloading: boolean; s
  */
 progress: number }
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error"
+export type Meeting = { id: string; title?: string; 
+/**
+ * Unix seconds.
+ */
+started_at: number; duration_ms: number; status: MeetingStatus; 
+/**
+ * VoxBar quit or crashed mid-recording; the audio up to then is kept.
+ */
+interrupted?: boolean; mic_heard?: boolean; system_heard?: boolean; 
+/**
+ * Why the last transcription attempt failed.
+ */
+error?: string | null; 
+/**
+ * Name of the model that wrote the transcript.
+ */
+model?: string | null; 
+/**
+ * Clips the model could not transcribe.
+ */
+skipped?: number; 
+/**
+ * Names the user gave speakers, by speaker key.
+ */
+speaker_names?: Partial<{ [key in string]: string }> }
+export type MeetingDetail = { meeting: Meeting; lines: TranscriptLine[]; 
+/**
+ * The rough live transcript, shown until the real one exists.
+ */
+live_lines: TranscriptLine[]; markdown: string }
+export type MeetingLevelEvent = { elapsed_ms: number; mic_level: number; system_level: number; mic_heard: boolean; system_heard: boolean; mic_name: string | null; mic_error: string | null; system_error: string | null; write_error: string | null; live_error: string | null }
+export type MeetingLiveEvent = { lines: TranscriptLine[] }
+export type MeetingProgress = { id: string; stage: Stage; done: number; total: number }
+export type MeetingSettings = { 
+/**
+ * Model for the transcript after the meeting. Empty: the default.
+ */
+model: string; 
+/**
+ * `"auto"` or a language code.
+ */
+language: string; separate_speakers: boolean; live_enabled: boolean; 
+/**
+ * Small model for the live view. Empty: the default.
+ */
+live_model: string }
+export type MeetingState = { supported: boolean; recording: Meeting | null; live: boolean; live_lines: TranscriptLine[]; job: MeetingProgress | null; settings: MeetingSettings; 
+/**
+ * Id of the model that tells voices apart.
+ */
+speaker_model: string | null }
+export type MeetingStatus = "recording" | "recorded" | "transcribed"
+/**
+ * Something in [`MeetingState`] or the meeting list changed.
+ */
+export type MeetingsChangedEvent = null
 export type ModelInfo = { id: string; name: string; description: string; filename: string; source: ModelSource; size_mb: number; is_downloaded: boolean; is_downloading: boolean; partial_size: number; is_directory: boolean; engine_type: EngineType; accuracy_score: number; speed_score: number; supports_translation: boolean; is_recommended: boolean; supported_languages: string[]; supports_language_selection: boolean; is_custom: boolean; supports_streaming: boolean; supports_language_detection: boolean }
 export type ModelLoadStatus = { is_loaded: boolean; current_model: string | null }
 /**
@@ -2621,6 +2782,7 @@ export type ShortcutBinding = { id: string; name: string; description: string; d
  */
 export type SkipReason = "memory_gate" | "download_missing" | "engine_failed" | "timeout" | "length_guard" | "too_long"
 export type SoundTheme = "marimba" | "pop" | "custom"
+export type Stage = "listening" | "speakers" | "transcribing"
 /**
  * Phase of the streaming overlay card, emitted to drive its UI state.
  */
@@ -2701,6 +2863,11 @@ export type TestPromptError = { kind: "no_history" } | { kind: "prompt_not_found
  */
 export type Theme = "system" | "light" | "dark"
 export type TranscribeAcceleratorSetting = "auto" | "cpu" | "gpu"
+export type TranscriptLine = { 
+/**
+ * `me`, `others`, or `s1`, `s2`, ...
+ */
+speaker: string; start_ms: number; end_ms: number; text: string }
 export type TypingTool = "auto" | "wtype" | "kwtype" | "dotool" | "ydotool" | "xdotool"
 /**
  * What the startup update check may do without asking. `ask` is the release

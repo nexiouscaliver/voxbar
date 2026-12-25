@@ -918,6 +918,7 @@ const shots = [
     ["settings-general", "general"],
     ["settings-commands", "commands"],
     ["settings-history", "history"],
+    ["settings-meetings", "meetings"],
     ["settings-notifications", "notifications"],
     ["settings-models", "models"],
     ["settings-output", "output"],

@@ -97,6 +97,8 @@ struct MenuInputs {
     /// Transcribing transition is a real menu change now.
     status: TrayIconState,
     warning: bool,
+    /// Whether a meeting is being recorded; `None` hides the item.
+    meeting: Option<bool>,
     model_loaded: bool,
     selected_model: String,
     /// `(id, name)` of downloaded models, sorted by name.
@@ -563,6 +565,7 @@ fn compute_desired(app: &AppHandle, icon_state: TrayIconState) -> TrayDesired {
         menu: MenuInputs {
             status: icon_state,
             warning,
+            meeting: crate::meetings::tray_state(app),
             model_loaded,
             selected_model: settings.selected_model,
             downloaded_models,
@@ -1043,6 +1046,19 @@ fn build_menu(app: &AppHandle, inputs: &MenuInputs) -> tauri::Result<(Menu<tauri
     // requires shipping artifacts first (BUILD.md "Releasing").
     #[cfg(not(target_os = "macos"))]
     menu.remove(&check_updates_i)?;
+
+    // Meeting Start/Stop sits right under the version line in both layouts,
+    // so stopping is always one click away, even mid-dictation.
+    if let Some(recording) = inputs.meeting {
+        let label = if recording {
+            &strings.meeting_stop
+        } else {
+            &strings.meeting_start
+        };
+        let item = MenuItem::with_id(app, "meeting_toggle", label, true, None::<&str>)?;
+        menu.insert(&item, 2)?;
+        menu.insert(&separator()?, 3)?;
+    }
 
     // Both layouts start with [version, separator, ...]; slot the warning in
     // right below the version line so it's the first actionable thing seen.
@@ -1921,6 +1937,7 @@ mod tests {
         MenuInputs {
             status: TrayIconState::Idle,
             warning: false,
+            meeting: None,
             model_loaded: true,
             selected_model: "small".to_string(),
             downloaded_models: vec![("small".to_string(), "Small".to_string())],
