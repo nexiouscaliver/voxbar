@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 
 const INFO_FILE: &str = "meeting.json";
 const TRANSCRIPT_FILE: &str = "transcript.json";
+/// The models' version, kept once the user changes the transcript.
+const ORIGINAL_FILE: &str = "transcript.original.json";
 const MARKDOWN_FILE: &str = "transcript.md";
 /// How the transcript was made: see [`super::pipeline::Report`].
 const REPORT_FILE: &str = "how.json";
@@ -68,6 +70,7 @@ impl Store {
             skipped: 0,
             call_end_ms: None,
             whole: false,
+            edited: false,
             speaker_names: BTreeMap::new(),
         };
         write_json(&self.root.join(&meeting.id).join(INFO_FILE), &meeting)?;
@@ -99,8 +102,44 @@ impl Store {
     ) -> Result<()> {
         let folder = self.root.join(&meeting.id);
         write_json(&folder.join(REPORT_FILE), report)?;
+        if let Err(e) = fs::remove_file(folder.join(ORIGINAL_FILE)) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(e).context("replacing the earlier transcript");
+            }
+        }
         write_json(&folder.join(TRANSCRIPT_FILE), &lines)?;
         self.save(meeting)
+    }
+
+    pub fn save_edited(&self, id: &str, mut lines: Vec<TranscriptLine>) -> Result<(), String> {
+        let folder = self.folder(id)?;
+        let mut meeting = self.load(id)?;
+        if meeting.status != MeetingStatus::Transcribed {
+            return Err("not-transcribed".into());
+        }
+        lines.sort_by_key(|l| (l.start_ms, l.end_ms));
+        meeting.edited = true;
+        let write = || -> Result<()> {
+            let original = folder.join(ORIGINAL_FILE);
+            if !original.exists() {
+                write_file(&original, &fs::read(folder.join(TRANSCRIPT_FILE))?)?;
+            }
+            write_json(&folder.join(TRANSCRIPT_FILE), &lines)?;
+            self.save(&meeting)
+        };
+        write().map_err(|e| format!("{e:#}"))
+    }
+
+    pub fn restore(&self, id: &str) -> Result<(), String> {
+        let folder = self.folder(id)?;
+        let mut meeting = self.load(id)?;
+        let original = folder.join(ORIGINAL_FILE);
+        if !original.exists() {
+            return Ok(());
+        }
+        fs::rename(&original, folder.join(TRANSCRIPT_FILE)).map_err(|e| e.to_string())?;
+        meeting.edited = false;
+        self.save(&meeting).map_err(|e| format!("{e:#}"))
     }
 
     /// Newest first.
@@ -307,6 +346,49 @@ mod tests {
         assert_eq!(recovered.status, MeetingStatus::Recorded);
         assert!(recovered.interrupted);
         assert_eq!(recovered.duration_ms, 2_000);
+    }
+
+    #[test]
+    fn edits_keep_the_models_version_until_the_next_transcription() {
+        let (_dir, store) = store();
+        let mut meeting = store.create().unwrap();
+        let line = |at, text: &str| TranscriptLine {
+            speaker: "s1".into(),
+            start_ms: at,
+            end_ms: at + 500,
+            text: text.into(),
+        };
+        let id = meeting.id.clone();
+        assert_eq!(
+            store.save_edited(&id, vec![]),
+            Err("not-transcribed".into())
+        );
+        meeting.status = MeetingStatus::Transcribed;
+        let written = [line(0, "devloper"), line(1_000, "junk")];
+        store
+            .save_transcript(&meeting, &written, &Report::default())
+            .unwrap();
+        store
+            .save_edited(&id, vec![line(900, "later"), line(0, "Developer")])
+            .unwrap();
+        store.save_edited(&id, vec![line(0, "Developer!")]).unwrap();
+        let edited = store.detail(&id).unwrap();
+        assert!(edited.meeting.edited);
+        assert_eq!(edited.lines, [line(0, "Developer!")]);
+        assert!(edited.markdown.contains("Developer!"));
+
+        store.restore(&id).unwrap();
+        let restored = store.detail(&id).unwrap();
+        assert!(!restored.meeting.edited);
+        assert_eq!(restored.lines, written);
+
+        store.save_edited(&id, vec![]).unwrap();
+        meeting.edited = false;
+        store
+            .save_transcript(&meeting, &[line(0, "again")], &Report::default())
+            .unwrap();
+        store.restore(&id).unwrap();
+        assert_eq!(store.detail(&id).unwrap().lines, [line(0, "again")]);
     }
 
     #[test]

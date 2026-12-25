@@ -619,6 +619,36 @@
     state.settings.app_language = langOverride;
   }
 
+  state.meeting = {
+    id: "2026-10-12-093000",
+    title: "Weekly product sync",
+    started_at: 1791797400,
+    duration_ms: 2_745_000,
+    status: "transcribed",
+    interrupted: false,
+    mic_heard: true,
+    system_heard: true,
+    error: null,
+    model: "Parakeet Unified EN 0.6B",
+    skipped: 0,
+    call_end_ms: 2_100_000,
+    whole: false,
+    edited: false,
+    speaker_names: {},
+  };
+  state.meetingLines = [
+    ["s1", 1200, "Good morning, thanks for joining the weekly review."],
+    ["me", 5200, "Morning. The billing numbers are ready."],
+    ["s2", 9100, "Can we talk about the outage on Tuesday? Priya found it."],
+    ["s1", 15400, "Yes. The database ran out of connections at eleven."],
+    ["me", 20100, "I restarted it and asked priya to add an alert."],
+  ].map(([speaker, start_ms, text]) => ({
+    speaker,
+    start_ms,
+    end_ms: start_ms + 3500,
+    text,
+  }));
+
   // ---- callback + event plumbing (mirrors @tauri-apps/api mocks.js) ----
   const callbacks = new Map();
   let nextCallbackId = 1;
@@ -738,22 +768,24 @@
       },
       speaker_model: null,
     }),
-    list_meetings: () => [
-      {
-        id: "2026-10-12-093000",
-        title: "Weekly product sync",
-        started_at: 1791797400,
-        duration_ms: 2_745_000,
-        status: "transcribed",
-        interrupted: false,
-        mic_heard: true,
-        system_heard: true,
-        error: null,
-        model: "Parakeet Unified EN 0.6B",
-        skipped: 0,
-        speaker_names: {},
-      },
-    ],
+    list_meetings: () => [clone(state.meeting)],
+    get_meeting: () => ({
+      meeting: clone(state.meeting),
+      lines: clone(state.meetingLines),
+      live_lines: [],
+      markdown: "# Weekly product sync",
+    }),
+    save_meeting_lines: (args) => {
+      state.meetingLines = args.lines;
+      state.meeting.edited = true;
+      emitToListeners("meetings-changed-event", null);
+      return null;
+    },
+    rename_meeting_speaker: (args) => {
+      state.meeting.speaker_names[args.speaker] = args.name;
+      emitToListeners("meetings-changed-event", null);
+      return null;
+    },
     get_model_info: (args) => {
       const id = args.modelId ?? args.model_id;
       return clone(state.models.find((m) => m.id === id) ?? null);

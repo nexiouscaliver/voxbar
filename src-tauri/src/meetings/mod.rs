@@ -13,6 +13,7 @@
 mod align;
 mod capture;
 pub mod commands;
+mod listen;
 mod live;
 mod pill;
 mod pipeline;
@@ -131,6 +132,9 @@ pub struct Meeting {
     /// The transcript covers what was recorded after the call too.
     #[serde(default)]
     pub whole: bool,
+    /// The transcript was changed after the models wrote it.
+    #[serde(default)]
+    pub edited: bool,
     /// Names the user gave speakers, by speaker key.
     #[serde(default)]
     pub speaker_names: BTreeMap<String, String>,
@@ -665,6 +669,7 @@ impl MeetingManager {
                     meeting.skipped = outcome.skipped as u32;
                     meeting.call_end_ms = outcome.report.call_end_ms;
                     meeting.whole = whole;
+                    meeting.edited = false;
                     // Speaker numbers are new on every run.
                     meeting.speaker_names.retain(|key, _| key == SPEAKER_ME);
                     manager
@@ -721,6 +726,32 @@ impl MeetingManager {
         })
     }
 
+    /// Replace the transcript with an edited one. The models' version stays.
+    pub fn save_lines(&self, id: &str, lines: Vec<TranscriptLine>) -> Outcome<()> {
+        self.not_working_on(id)?;
+        self.store.save_edited(id, lines)?;
+        self.changed();
+        Ok(())
+    }
+
+    /// Undo every change since the models wrote the transcript.
+    pub fn restore_lines(&self, id: &str) -> Outcome<()> {
+        self.not_working_on(id)?;
+        self.store.restore(id)?;
+        self.changed();
+        Ok(())
+    }
+
+    fn not_working_on(&self, id: &str) -> Outcome<()> {
+        let working = lock(&self.job)
+            .as_ref()
+            .is_some_and(|j| j.progress.id == id);
+        if working {
+            return Err("busy".into());
+        }
+        Ok(())
+    }
+
     fn edit(&self, id: &str, change: impl FnOnce(&mut Meeting)) -> Outcome<()> {
         let mut meeting = self.store.load(id)?;
         change(&mut meeting);
@@ -736,15 +767,15 @@ impl MeetingManager {
         {
             return Err("recording".into());
         }
-        if lock(&self.job)
-            .as_ref()
-            .is_some_and(|j| j.progress.id == id)
-        {
-            return Err("busy".into());
-        }
+        self.not_working_on(id)?;
         self.store.delete(id)?;
         self.changed();
         Ok(())
+    }
+
+    /// Part of the recording, both tracks together, as a WAV file.
+    pub fn clip(&self, id: &str, start_ms: i64, end_ms: i64) -> Outcome<Vec<u8>> {
+        listen::clip(&self.store.folder(id)?, start_ms, end_ms).map_err(|e| format!("{e:#}"))
     }
 
     pub fn folder(&self, id: &str) -> Outcome<PathBuf> {
