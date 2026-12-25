@@ -5,6 +5,7 @@ import { formatDateTime } from "@/utils/dateFormat";
 import { SettingsGroup } from "../../ui/SettingsGroup";
 import { MeetingDetailView } from "./MeetingDetailView";
 import { formatClock } from "./meetingFormat";
+import { MeetingAgents } from "./MeetingAgents";
 import { MeetingPolish } from "./MeetingPolish";
 import { MeetingOptions, MeetingReminders } from "./MeetingOptions";
 import { MeetingRecorder } from "./MeetingRecorder";
@@ -45,6 +46,7 @@ export const MeetingsSettings: React.FC = () => {
       {state.supported && <MeetingOptions state={state} />}
       {state.supported && <MeetingReminders state={state} />}
       {state.supported && <MeetingPolish state={state} />}
+      {state.supported && <MeetingAgents />}
       <SettingsGroup title={t("meetings.list.title")}>
         {meetings.length === 0 ? (
           <p className="p-4 text-sm text-secondary">

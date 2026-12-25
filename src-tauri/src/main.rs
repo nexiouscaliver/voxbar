@@ -37,5 +37,11 @@ fn main() {
     }
 
     let cli_args = CliArgs::parse();
+
+    // An AI agent started this process to talk to it, not to open the app.
+    if cli_args.mcp {
+        std::process::exit(voxbar_app_lib::run_mcp());
+    }
+
     voxbar_app_lib::run(cli_args)
 }

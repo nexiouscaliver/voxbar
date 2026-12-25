@@ -167,6 +167,12 @@ impl Store {
         self.save(&meeting).map_err(|e| format!("{e:#}"))
     }
 
+    /// How the transcript was made.
+    pub fn report(&self, id: &str) -> Result<Report, String> {
+        read_json(&self.folder(id)?.join(REPORT_FILE))
+            .map_err(|_| "nothing was noted about how this transcript was made".into())
+    }
+
     /// Lines as they are now.
     pub fn lines(&self, id: &str) -> Result<Vec<TranscriptLine>, String> {
         read_json(&self.folder(id)?.join(TRANSCRIPT_FILE)).map_err(|_| "not-transcribed".into())
@@ -312,7 +318,7 @@ pub fn speaker_name(meeting: &Meeting, key: &str) -> String {
     }
 }
 
-fn clock(ms: i64) -> String {
+pub fn clock(ms: i64) -> String {
     let s = ms / 1000;
     format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
 }

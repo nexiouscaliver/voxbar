@@ -836,6 +836,17 @@ fn run_headless_transcription(app: &AppHandle, args: &CliArgs) -> i32 {
     0
 }
 
+/// `--mcp`: serve meetings to an AI agent. Returns the exit code.
+pub fn run_mcp() -> i32 {
+    #[cfg(target_os = "macos")]
+    return meetings::mcp::run();
+    #[cfg(not(target_os = "macos"))]
+    {
+        eprintln!("voxbar: meetings are only recorded on macOS");
+        1
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run(cli_args: CliArgs) {
     // Avoid ggml-metal residency-set teardown assertions when a native engine
@@ -1507,6 +1518,7 @@ fn build_specta_builder() -> Builder<tauri::Wry> {
             meetings::commands::set_meeting_settings,
             meetings::commands::open_meeting_pill,
             meetings::commands::polish_meeting,
+            meetings::commands::get_mcp_program,
             meetings::commands::unpolish_meeting,
             meetings::commands::test_meeting_polish,
             meetings::commands::set_meeting_polish_key,

@@ -28,6 +28,11 @@ pub struct CliArgs {
     #[arg(long)]
     pub debug: bool,
 
+    /// Serve recorded meetings to an AI agent over the Model Context
+    /// Protocol on standard input and output (macOS)
+    #[arg(long)]
+    pub mcp: bool,
+
     /// Transcribe this WAV (16 kHz mono) headlessly and exit. Runs the same
     /// batch transcription path as the app - no mic, no VAD, no download
     /// (the model must already be installed).

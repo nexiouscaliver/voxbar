@@ -203,3 +203,11 @@ pub async fn set_meeting_polish_key(meetings: Meetings<'_>, key: String) -> Resu
     })
     .await
 }
+
+/// What an AI agent runs, with `--mcp`, to reach the meetings.
+#[tauri::command]
+#[specta::specta]
+pub fn get_mcp_program() -> Result<String, String> {
+    let program = std::env::current_exe().map_err(|e| e.to_string())?;
+    Ok(program.to_string_lossy().into_owned())
+}

@@ -1699,6 +1699,16 @@
       "test": "Test",
       "testing": "Testing…",
       "testOk": "The model answered: {{answer}}"
+    },
+    "agents": {
+      "title": "AI agents",
+      "about": "Let an AI agent such as Claude read your meetings, so you do not have to paste transcripts. It can list and search meetings, read transcripts, listen to parts of the recording, transcribe again, and edit. The agent, and the company that runs it, sees what it reads.",
+      "claudeCode": "Claude Code",
+      "claudeCodeDescription": "Run this once in a terminal.",
+      "other": "Other agents",
+      "otherDescription": "Add this to the MCP settings of Claude Desktop, Cursor and others.",
+      "copy": "Copy",
+      "copied": "Copied"
     }
   }
 }

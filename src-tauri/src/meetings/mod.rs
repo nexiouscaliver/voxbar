@@ -10,11 +10,15 @@
 //! Each meeting is a plain folder under `<app data>/meetings`, apart from
 //! dictation history and its retention rules: only the user deletes one.
 
+#[cfg(target_os = "macos")]
+mod agent;
 mod align;
 mod capture;
 pub mod commands;
 mod listen;
 mod live;
+#[cfg(target_os = "macos")]
+pub mod mcp;
 mod pill;
 mod pipeline;
 mod polish;
@@ -182,7 +186,7 @@ pub struct MeetingDetail {
     pub markdown: String,
 }
 
-#[derive(Debug, Clone, Serialize, Type)]
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct MeetingProgress {
     pub id: String,
     pub stage: Stage,
@@ -405,6 +409,8 @@ pub struct MeetingManager {
     app: AppHandle,
     store: Store,
     recording: Mutex<Option<Recording>>,
+    /// Why the last correction by a language model failed.
+    polish_failure: Mutex<Option<String>>,
     job: Mutex<Option<Running>>,
     /// Holds the quality pass while a meeting is being recorded: the call
     /// gets the whole machine.
@@ -430,14 +436,20 @@ pub fn init(app: &AppHandle) {
     };
     let store = Store::new(root);
     store.recover();
-    app.manage(Arc::new(MeetingManager {
+    let manager = Arc::new(MeetingManager {
         app: app.clone(),
         store,
         recording: Mutex::new(None),
         job: Mutex::new(None),
+        polish_failure: Mutex::new(None),
         paused: AtomicBool::new(false),
         engine: OnceLock::new(),
-    }));
+    });
+    #[cfg(target_os = "macos")]
+    if let Ok(data) = crate::portable::app_data_dir(app) {
+        agent::listen(Arc::clone(&manager), &data);
+    }
+    app.manage(manager);
 }
 
 /// Close a recording in progress properly when VoxBar quits.
@@ -896,6 +908,7 @@ impl MeetingManager {
         let app_settings = get_settings(&self.app);
         let writer = Writer::new(&self.app, &app_settings)?;
         let cancelled = self.begin(id, Stage::Polishing)?;
+        *lock(&self.polish_failure) = None;
         let manager = Arc::clone(self);
         let id = id.to_string();
         std::thread::spawn(move || {
@@ -923,6 +936,7 @@ impl MeetingManager {
             if let Err(e) = result {
                 if !e.is::<Cancelled>() {
                     error!("Correcting meeting {id} failed: {e:#}");
+                    *lock(&manager.polish_failure) = Some(format!("{e:#}"));
                     let _ = MeetingPolishFailedEvent {
                         id: id.clone(),
                         error: format!("{e:#}"),

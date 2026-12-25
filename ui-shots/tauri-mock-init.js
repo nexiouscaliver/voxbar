@@ -785,6 +785,7 @@
       live_lines: [],
       markdown: "# Weekly product sync",
     }),
+    get_mcp_program: () => "/Applications/VoxBar.app/Contents/MacOS/voxbar",
     save_meeting_lines: (args) => {
       state.meetingLines = args.lines;
       state.meeting.edited = true;
