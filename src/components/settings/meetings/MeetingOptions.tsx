@@ -248,10 +248,28 @@ export const MeetingReminders: React.FC<{ state: MeetingState }> = ({
             { value: "top", label: t("meetings.settings.pillTop") },
             { value: "off", label: t("meetings.settings.pillOff") },
           ]}
-          selectedValue={settings.pill ?? "bottom"}
-          onSelect={(value) => save({ pill: value as PillPosition })}
+          // Dragged elsewhere: neither is ticked, and picking one goes back.
+          selectedValue={
+            settings.pill !== "off" && settings.pill_spot
+              ? null
+              : (settings.pill ?? "bottom")
+          }
+          placeholder={t("meetings.settings.pillDragged")}
+          onSelect={(value) =>
+            save({ pill: value as PillPosition, pill_spot: null })
+          }
         />
       </SettingContainer>
+      {settings.pill !== "off" && (
+        <ToggleSwitch
+          label={t("meetings.settings.pillShared")}
+          description={t("meetings.settings.pillSharedDescription")}
+          descriptionMode="inline"
+          grouped
+          checked={settings.pill_hides_when_shared ?? true}
+          onChange={(checked) => save({ pill_hides_when_shared: checked })}
+        />
+      )}
       <ToggleSwitch
         label={t("meetings.settings.reminders")}
         description={t("meetings.settings.remindersDescription")}

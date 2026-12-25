@@ -99,6 +99,8 @@ struct MenuInputs {
     warning: bool,
     /// Whether a meeting is being recorded; `None` hides the item.
     meeting: Option<bool>,
+    /// Whether the recording pill can be hidden or shown: see `tray_pill`.
+    meeting_pill: Option<bool>,
     model_loaded: bool,
     selected_model: String,
     /// `(id, name)` of downloaded models, sorted by name.
@@ -584,6 +586,7 @@ fn compute_desired(app: &AppHandle, icon_state: TrayIconState) -> TrayDesired {
             status: icon_state,
             warning,
             meeting: crate::meetings::tray_state(app),
+            meeting_pill: crate::meetings::tray_pill(app),
             model_loaded,
             selected_model: settings.selected_model,
             downloaded_models,
@@ -1079,7 +1082,18 @@ fn build_menu(app: &AppHandle, inputs: &MenuInputs) -> tauri::Result<(Menu<tauri
         };
         let item = MenuItem::with_id(app, "meeting_toggle", label, true, None::<&str>)?;
         menu.insert(&item, 2)?;
-        menu.insert(&separator()?, 3)?;
+        let mut next = 3;
+        if let Some(shown) = inputs.meeting_pill {
+            let label = if shown {
+                &strings.meeting_pill_hide
+            } else {
+                &strings.meeting_pill_show
+            };
+            let item = MenuItem::with_id(app, "meeting_pill_toggle", label, true, None::<&str>)?;
+            menu.insert(&item, next)?;
+            next += 1;
+        }
+        menu.insert(&separator()?, next)?;
     }
 
     // Both layouts start with [version, separator, ...]; slot the warning in
@@ -1960,6 +1974,7 @@ mod tests {
             status: TrayIconState::Idle,
             warning: false,
             meeting: None,
+            meeting_pill: None,
             model_loaded: true,
             selected_model: "small".to_string(),
             downloaded_models: vec![("small".to_string(), "Small".to_string())],

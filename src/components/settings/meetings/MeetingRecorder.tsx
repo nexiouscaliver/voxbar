@@ -113,6 +113,21 @@ export const MeetingRecorder: React.FC<MeetingRecorderProps> = ({
             ) : (
               <p className="text-xs text-secondary">{t("meetings.consent")}</p>
             )}
+            {recording && state.settings.pill !== "off" && (
+              <Button
+                variant="ghost"
+                className="ms-auto shrink-0"
+                onClick={() =>
+                  void run(t, commands.hideMeetingPill(!state.pill_away))
+                }
+              >
+                {t(
+                  state.pill_away
+                    ? "meetings.pill.showAgain"
+                    : "meetings.pill.hideShort",
+                )}
+              </Button>
+            )}
             {recording ? (
               <Button
                 variant="danger"

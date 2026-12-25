@@ -34,7 +34,9 @@
     "meetingRemindOver": "The call seems to be over. The recording is {{minutes}} minutes long.",
     "meetingRemindQuiet": "Nobody has spoken for a while. The recording is {{minutes}} minutes long.",
     "meetingRemindLong": "This meeting has been recording for {{minutes}} minutes.",
-    "meetingRemindKeep": "Keep Recording"
+    "meetingRemindKeep": "Keep Recording",
+    "meetingPillHide": "Hide Recording Pill",
+    "meetingPillShow": "Show Recording Pill"
   },
   "trayCopyOutcome": {
     "copied": "Диктування скопійовано в буфер обміну.",
@@ -1550,13 +1552,16 @@
       "downloading": "Downloading {{name}}: {{percent}}%",
       "englishModelMissing": "English lines will be more accurate with a second model. VoxBar uses it for the English parts and Hinglish Apex for the Hindi parts.",
       "pill": "On-screen recording pill",
-      "pillDescription": "A small timer stays on screen while a meeting is recorded. Click it for levels and Stop.",
+      "pillDescription": "A small timer stays on screen while a meeting is recorded. Click it for levels and Stop, or drag it anywhere.",
       "pillOff": "Off",
       "pillTop": "Top of the screen",
       "pillBottom": "Bottom of the screen",
       "reminders": "Remind me if I forget to stop",
       "remindersDescription": "A notification when the call seems over, when nobody has spoken for a while, and every hour.",
-      "whileRecording": "While recording"
+      "whileRecording": "While recording",
+      "pillDragged": "Where you dragged it",
+      "pillShared": "Hide it while the screen is shared",
+      "pillSharedDescription": "It leaves when a share or screen recording starts and comes back after. The menu bar icon stays."
     },
     "list": {
       "title": "Recordings",
@@ -1630,7 +1635,10 @@
       "open": "Meeting recording, {{time}}. Show controls",
       "close": "Show less",
       "page": "Open in VoxBar",
-      "stopFailed": "Could not stop: {{error}}"
+      "stopFailed": "Could not stop: {{error}}",
+      "hide": "Hide. The menu bar icon brings it back",
+      "hideShort": "Hide pill",
+      "showAgain": "Show pill"
     },
     "edit": {
       "undo": "Undo",
