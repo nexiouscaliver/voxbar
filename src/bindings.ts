@@ -1570,9 +1570,9 @@ async getMeeting(id: string) : Promise<Result<MeetingDetail, string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async transcribeMeeting(id: string) : Promise<Result<null, string>> {
+async transcribeMeeting(id: string, whole: boolean) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("transcribe_meeting", { id }) };
+    return { status: "ok", data: await TAURI_INVOKE("transcribe_meeting", { id, whole }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -2412,6 +2412,14 @@ model?: string | null;
  */
 skipped?: number; 
 /**
+ * Where the call ended, when the recording ran on after it.
+ */
+call_end_ms?: number | null; 
+/**
+ * The transcript covers what was recorded after the call too.
+ */
+whole?: boolean; 
+/**
  * Names the user gave speakers, by speaker key.
  */
 speaker_names?: Partial<{ [key in string]: string }> }
@@ -2440,7 +2448,11 @@ export type MeetingState = { supported: boolean; recording: Meeting | null; live
 /**
  * Id of the model that tells voices apart.
  */
-speaker_model: string | null }
+speaker_model: string | null; 
+/**
+ * Id of the model that writes the English parts of mixed speech.
+ */
+english_model: string | null }
 export type MeetingStatus = "recording" | "recorded" | "transcribed"
 /**
  * Something in [`MeetingState`] or the meeting list changed.

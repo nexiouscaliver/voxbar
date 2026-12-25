@@ -3,6 +3,7 @@
 //! `transcript.json` and `transcript.md`.
 
 use super::capture::{repair_wav, MIC_FILE, SYSTEM_FILE};
+use super::pipeline::Report;
 use super::{Meeting, MeetingDetail, MeetingStatus, TranscriptLine, SPEAKER_ME, SPEAKER_OTHERS};
 use anyhow::{Context, Result};
 use chrono::{Local, TimeZone};
@@ -17,6 +18,8 @@ use std::path::{Path, PathBuf};
 const INFO_FILE: &str = "meeting.json";
 const TRANSCRIPT_FILE: &str = "transcript.json";
 const MARKDOWN_FILE: &str = "transcript.md";
+/// How the transcript was made: see [`super::pipeline::Report`].
+const REPORT_FILE: &str = "how.json";
 pub const LIVE_FILE: &str = "live.json";
 
 pub struct Store {
@@ -63,6 +66,8 @@ impl Store {
             error: None,
             model: None,
             skipped: 0,
+            call_end_ms: None,
+            whole: false,
             speaker_names: BTreeMap::new(),
         };
         write_json(&self.root.join(&meeting.id).join(INFO_FILE), &meeting)?;
@@ -86,8 +91,15 @@ impl Store {
         Ok(())
     }
 
-    pub fn save_transcript(&self, meeting: &Meeting, lines: &[TranscriptLine]) -> Result<()> {
-        write_json(&self.root.join(&meeting.id).join(TRANSCRIPT_FILE), &lines)?;
+    pub fn save_transcript(
+        &self,
+        meeting: &Meeting,
+        lines: &[TranscriptLine],
+        report: &Report,
+    ) -> Result<()> {
+        let folder = self.root.join(&meeting.id);
+        write_json(&folder.join(REPORT_FILE), report)?;
+        write_json(&folder.join(TRANSCRIPT_FILE), &lines)?;
         self.save(meeting)
     }
 
@@ -309,7 +321,9 @@ mod tests {
                 end_ms: at + 1_000,
                 text: text.into(),
             });
-        store.save_transcript(&meeting, &lines).unwrap();
+        store
+            .save_transcript(&meeting, &lines, &Report::default())
+            .unwrap();
         let path = store.folder(&meeting.id).unwrap().join(MARKDOWN_FILE);
         assert!(fs::read_to_string(&path)
             .unwrap()

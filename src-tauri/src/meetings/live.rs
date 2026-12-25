@@ -4,7 +4,7 @@
 
 use super::align::{self, Segmenter, FRAME, SAMPLE_RATE};
 use super::capture::{LiveAudio, Track};
-use super::pipeline::VAD_THRESHOLD;
+use super::pipeline::{word_options, VAD_THRESHOLD};
 use super::{TranscriptLine, SPEAKER_ME, SPEAKER_OTHERS};
 use crate::audio_toolkit::{SileroVad, VoiceActivityDetector};
 use crate::engine_supervisor::{EngineSupervisor, LoadSpec};
@@ -49,11 +49,14 @@ impl Live {
             .name("meeting-live".into())
             .spawn(move || {
                 let started = Instant::now();
-                if let Err(e) = worker_engine.load(model) {
-                    error!("Live meeting transcription could not start: {e}");
-                    on_error(e.to_string());
-                    return;
-                }
+                let arch = match worker_engine.load(model) {
+                    Ok(loaded) => loaded.arch,
+                    Err(e) => {
+                        error!("Live meeting transcription could not start: {e}");
+                        on_error(e.to_string());
+                        return;
+                    }
+                };
                 let mut lines: Vec<TranscriptLine> = Vec::new();
                 while let Ok(chunk) = inbox.recv() {
                     if worker_stop.load(Ordering::SeqCst) {
@@ -75,7 +78,7 @@ impl Live {
                     for (range, samples) in clips {
                         let options = RunOptions {
                             language: language.clone(),
-                            ..Default::default()
+                            ..word_options(&arch, false)
                         };
                         let text = match worker_engine.transcribe(samples, options) {
                             Ok(result) if hinglish => align::tidy_hinglish(&result.text),

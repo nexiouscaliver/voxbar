@@ -93,6 +93,7 @@ export const MeetingOptions: React.FC<{ state: MeetingState }> = ({
   const model = find(settings.model);
   const liveModel = find(settings.live_model);
   const speakerModel = find(state.speaker_model);
+  const englishModel = find(state.english_model);
   const languages = model?.supported_languages ?? [];
   // A model that cannot detect the language needs one named; the backend
   // then falls back to English, so show that rather than "Automatic".
@@ -170,6 +171,17 @@ export const MeetingOptions: React.FC<{ state: MeetingState }> = ({
           onSelect={chooseLanguage}
         />
       </SettingContainer>
+
+      {settings.model === HINGLISH_MODEL &&
+        englishModel &&
+        !englishModel.is_downloaded && (
+          <>
+            <p className="px-4 pt-2 text-xs text-secondary">
+              {t("meetings.settings.englishModelMissing")}
+            </p>
+            <DownloadRow model={englishModel} />
+          </>
+        )}
 
       <ToggleSwitch
         label={t("meetings.settings.speakers")}

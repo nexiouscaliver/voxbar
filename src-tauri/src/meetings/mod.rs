@@ -16,6 +16,7 @@ pub mod commands;
 mod live;
 mod pipeline;
 mod store;
+mod voiceprint;
 
 use crate::engine_supervisor::{EngineSupervisor, LoadSpec};
 use crate::managers::model::{
@@ -107,6 +108,12 @@ pub struct Meeting {
     /// Clips the model could not transcribe.
     #[serde(default)]
     pub skipped: u32,
+    /// Where the call ended, when the recording ran on after it.
+    #[serde(default)]
+    pub call_end_ms: Option<i64>,
+    /// The transcript covers what was recorded after the call too.
+    #[serde(default)]
+    pub whole: bool,
     /// Names the user gave speakers, by speaker key.
     #[serde(default)]
     pub speaker_names: BTreeMap<String, String>,
@@ -148,6 +155,8 @@ pub struct MeetingState {
     pub settings: MeetingSettings,
     /// Id of the model that tells voices apart.
     pub speaker_model: Option<String>,
+    /// Id of the model that writes the English parts of mixed speech.
+    pub english_model: Option<String>,
 }
 
 /// Something in [`MeetingState`] or the meeting list changed.
@@ -316,6 +325,7 @@ impl MeetingManager {
             job: lock(&self.job).as_ref().map(|j| j.progress.clone()),
             settings: self.settings(),
             speaker_model: model_in(&self.models(), SPEAKER_MODEL_REPO),
+            english_model: model_in(&self.models(), DEFAULT_MODEL_REPO),
         }
     }
 
@@ -450,7 +460,8 @@ impl MeetingManager {
         saved.map(|()| Some(id))
     }
 
-    pub fn transcribe(self: &Arc<Self>, id: &str) -> Outcome<()> {
+    /// `whole`: also what was recorded after the call ended.
+    pub fn transcribe(self: &Arc<Self>, id: &str, whole: bool) -> Outcome<()> {
         if self.is_recording() {
             return Err("recording".into());
         }
@@ -463,6 +474,15 @@ impl MeetingManager {
             Some(self.model(&id).map_err(|_| "speaker-model-missing")?.1)
         } else {
             None
+        };
+        // Mixed speech gets the English model's help when it is here.
+        let english_model = (info.id == HINGLISH_MODEL_ID)
+            .then(|| model_in(&self.models(), DEFAULT_MODEL_REPO))
+            .flatten()
+            .and_then(|id| self.model(&id).ok());
+        let model_name = match &english_model {
+            Some((english, _)) => format!("{} + {}", info.name, english.name),
+            None => info.name.clone(),
         };
         let app_settings = get_settings(&self.app);
         if app_settings.memory_pressure_guard {
@@ -477,6 +497,10 @@ impl MeetingManager {
             system: folder.join(capture::SYSTEM_FILE),
             vad: self.vad_path()?,
             model,
+            english_model: english_model.map(|(_, model)| model),
+            voiceprints: crate::portable::resolve_app_data(&self.app, "models")
+                .map_err(|e| e.to_string())?,
+            whole,
             speaker_model,
             language: language_for(&settings.language, &info),
             hinglish: writes_hinglish(&settings.language, &info),
@@ -533,12 +557,16 @@ impl MeetingManager {
                 Ok(outcome) => {
                     info!("Meeting {id} transcribed in {:.0?}", started.elapsed());
                     meeting.status = MeetingStatus::Transcribed;
-                    meeting.model = Some(info.name);
+                    meeting.model = Some(model_name);
                     meeting.error = None;
                     meeting.skipped = outcome.skipped as u32;
+                    meeting.call_end_ms = outcome.report.call_end_ms;
+                    meeting.whole = whole;
                     // Speaker numbers are new on every run.
                     meeting.speaker_names.retain(|key, _| key == SPEAKER_ME);
-                    manager.store.save_transcript(&meeting, &outcome.lines)
+                    manager
+                        .store
+                        .save_transcript(&meeting, &outcome.lines, &outcome.report)
                 }
                 Err(e) if e.is::<Cancelled>() => Ok(()),
                 Err(e) => {
