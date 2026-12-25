@@ -35,6 +35,7 @@ impl Live {
         model: LoadSpec,
         vad: &Path,
         language: Option<String>,
+        hinglish: bool,
         gpu_allowed: bool,
         on_lines: impl Fn(&[TranscriptLine]) + Send + 'static,
         on_error: impl Fn(String) + Send + 'static,
@@ -77,6 +78,7 @@ impl Live {
                             ..Default::default()
                         };
                         let text = match worker_engine.transcribe(samples, options) {
+                            Ok(result) if hinglish => align::tidy_hinglish(&result.text),
                             Ok(result) => result.text,
                             Err(e) => {
                                 warn!("Live meeting clip failed: {e}");

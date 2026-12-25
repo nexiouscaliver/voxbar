@@ -1553,6 +1553,8 @@
       "language": "Language",
       "languageDescription": "The language spoken in your meetings.",
       "languageAuto": "Automatic",
+      "languageHinglish": "Hindi + English (Hinglish)",
+      "languageHinglishDescription": "For people who switch between the two",
       "speakers": "Separate speakers",
       "speakersDescription": "Work out who said what on the other side of the call. Works best in English and Chinese.",
       "live": "Live transcript",

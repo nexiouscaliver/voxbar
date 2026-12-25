@@ -23,6 +23,8 @@ const SPEAKER_OVERLAP: usize = 2 * 60 * SAMPLE_RATE;
 /// Clips are widened by this much so edge words are heard whole.
 const CLIP_PAD: usize = SAMPLE_RATE / 10;
 pub const VAD_THRESHOLD: f32 = 0.35;
+/// Clips shorter than this are not split any further.
+const MIN_RETRY: usize = 6 * SAMPLE_RATE;
 /// This many clips failing in a row means the model is broken, not the audio.
 const MAX_FAILURES_IN_A_ROW: usize = 3;
 
@@ -43,6 +45,8 @@ pub struct Plan {
     pub speaker_model: Option<LoadSpec>,
     /// `None` lets the model detect it.
     pub language: Option<String>,
+    /// Write Hindi in Roman letters, whichever script the model uses.
+    pub hinglish: bool,
     pub vocabulary: Vec<String>,
 }
 
@@ -128,7 +132,7 @@ impl Job<'_> {
         }
         clips.sort_by_key(|c| c.range.start);
 
-        let (lines, skipped) = self.words(
+        let (mut lines, skipped) = self.words(
             &plan.model,
             plan.language,
             plan.vocabulary,
@@ -136,6 +140,11 @@ impl Job<'_> {
             &mic,
             &call,
         )?;
+        if plan.hinglish {
+            for line in &mut lines {
+                line.text = align::tidy_hinglish(&line.text);
+            }
+        }
         let (mine, theirs): (Vec<_>, Vec<_>) =
             lines.into_iter().partition(|l| l.speaker == SPEAKER_ME);
         let mut lines = align::remove_echo(mine, &theirs);
@@ -298,14 +307,14 @@ impl Job<'_> {
                 vocabulary: vocabulary.clone(),
                 ..Default::default()
             };
-            match self.run_model(track.read(padded)?, options) {
-                Ok(result) => {
+            match self.text(track.read(padded)?, &options) {
+                Ok(text) => {
                     failures = 0;
                     lines.push(TranscriptLine {
                         speaker: clip.speaker,
                         start_ms: align::ms(clip.range.start),
                         end_ms: align::ms(clip.range.end),
-                        text: result.text,
+                        text,
                     });
                 }
                 Err(e) if e.is::<Cancelled>() => return Err(e),
@@ -324,6 +333,24 @@ impl Job<'_> {
             (self.progress)(Stage::Transcribing, index + 1, count);
         }
         Ok((lines, skipped))
+    }
+
+    /// The words in a clip. Some models give up part-way through dense speech
+    /// (Hindi script costs them many tokens a word), so a clip that fails is
+    /// tried again in halves before it counts as lost.
+    fn text(&self, audio: Vec<f32>, options: &RunOptions) -> Result<String> {
+        let whole = self.run_model(audio.clone(), options.clone());
+        let error = match whole {
+            Ok(result) => return Ok(result.text),
+            Err(e) if e.is::<Cancelled>() || audio.len() < MIN_RETRY => return Err(e),
+            Err(e) => e,
+        };
+        self.check()?;
+        info!("Retrying a meeting clip in halves: {error:#}");
+        let (first, second) = audio.split_at(align::quiet_middle(&audio));
+        let first = self.text(first.to_vec(), options)?;
+        let second = self.text(second.to_vec(), options)?;
+        Ok(format!("{} {}", first.trim(), second.trim()))
     }
 
     fn load(&self, model: LoadSpec) -> Result<()> {
@@ -390,7 +417,7 @@ mod tests {
 
     /// Runs the real models over a meeting folder and prints the transcript.
     /// HANDY_TRANSCRIBE_WORKER_EXE=<voxbar binary> MEETING_DIR=.. MODEL=..
-    /// SPEAKER_MODEL=.. cargo test --lib meetings::pipeline -- --ignored --nocapture
+    /// SPEAKER_MODEL=.. [HINGLISH=1] cargo test --lib meetings::pipeline -- --ignored --nocapture
     #[test]
     #[ignore]
     fn real_meeting() {
@@ -418,6 +445,7 @@ mod tests {
             model: spec(var("MODEL")),
             speaker_model: std::env::var("SPEAKER_MODEL").ok().map(spec),
             language: Some("en".into()),
+            hinglish: std::env::var_os("HINGLISH").is_some(),
             vocabulary: vec![],
         })
         .unwrap();

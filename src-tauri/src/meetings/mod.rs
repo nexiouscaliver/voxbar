@@ -18,7 +18,9 @@ mod pipeline;
 mod store;
 
 use crate::engine_supervisor::{EngineSupervisor, LoadSpec};
-use crate::managers::model::{effective_language, EngineType, ModelInfo, ModelManager};
+use crate::managers::model::{
+    effective_language, EngineType, ModelInfo, ModelManager, HINGLISH_MODEL_ID,
+};
 use crate::managers::transcription::{meeting_engine, settings_load_spec};
 use crate::settings::get_settings;
 use capture::{Capture, CaptureStatus};
@@ -37,6 +39,8 @@ use tauri_specta::Event;
 
 pub const SPEAKER_ME: &str = "me";
 pub const SPEAKER_OTHERS: &str = "others";
+/// The language choice for mixed Hindi and English in Roman letters.
+const HINGLISH: &str = "hi-Latn";
 /// The model that tells voices apart.
 pub const SPEAKER_MODEL_REPO: &str = "handy-computer/moss-transcribe-diarize-gguf";
 const DEFAULT_MODEL_REPO: &str = "handy-computer/cohere-transcribe-03-2026-gguf";
@@ -397,6 +401,7 @@ impl MeetingManager {
             model,
             &self.vad_path()?,
             language_for(&settings.language, &info),
+            writes_hinglish(&settings.language, &info),
             crate::managers::transcription::meeting_gpu_allowed(),
             move |all| {
                 *lock(&lines) = all.to_vec();
@@ -474,6 +479,7 @@ impl MeetingManager {
             model,
             speaker_model,
             language: language_for(&settings.language, &info),
+            hinglish: writes_hinglish(&settings.language, &info),
             vocabulary: app_settings.custom_words,
         };
 
@@ -654,6 +660,10 @@ fn language_for(wanted: &str, model: &ModelInfo) -> Option<String> {
         model.supports_language_detection,
     );
     (language != "auto").then_some(language)
+}
+
+fn writes_hinglish(language: &str, model: &ModelInfo) -> bool {
+    language == HINGLISH || model.id == HINGLISH_MODEL_ID
 }
 
 fn level_event(status: &CaptureStatus, live_error: Option<String>) -> MeetingLevelEvent {

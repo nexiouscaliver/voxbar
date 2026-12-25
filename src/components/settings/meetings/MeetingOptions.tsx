@@ -15,6 +15,10 @@ import { Dropdown, SettingContainer, ToggleSwitch } from "@/components/ui";
 import { SettingsGroup } from "../../ui/SettingsGroup";
 import { run } from "./useMeetings";
 
+/** Must match HINGLISH_MODEL_ID in src-tauri/src/managers/model.rs. */
+const HINGLISH_MODEL = "hinglish-apex";
+const HINGLISH = "hi-Latn";
+
 const DownloadRow: React.FC<{ model: ModelInfo }> = ({ model }) => {
   const { t } = useTranslation();
   const { downloadModel, downloadingModels, downloadProgress } =
@@ -57,7 +61,16 @@ export const MeetingOptions: React.FC<{ state: MeetingState }> = ({
     void run(t, commands.setMeetingSettings({ ...settings, ...change }));
 
   const usable = useMemo(
-    () => models.filter((model) => model.engine_type === "TranscribeCpp"),
+    () =>
+      models.filter(
+        (model) =>
+          model.engine_type === "TranscribeCpp" &&
+          // Old downloads superseded by the catalog are offered only when
+          // already here, as on the Models page.
+          (model.is_downloaded ||
+            model.id === HINGLISH_MODEL ||
+            !(typeof model.source === "object" && "Url" in model.source)),
+      ),
     [models],
   );
   const find = (id: string | null) => usable.find((model) => model.id === id);
@@ -84,14 +97,37 @@ export const MeetingOptions: React.FC<{ state: MeetingState }> = ({
   // A model that cannot detect the language needs one named; the backend
   // then falls back to English, so show that rather than "Automatic".
   const canDetect = model?.supports_language_detection ?? true;
-  const language =
-    settings.language !== "auto" && languages.includes(settings.language)
+  const hinglish =
+    settings.model === HINGLISH_MODEL ||
+    (settings.language === HINGLISH && languages.includes("hi"));
+  const language = hinglish
+    ? HINGLISH
+    : settings.language !== "auto" && languages.includes(settings.language)
       ? settings.language
       : canDetect
         ? "auto"
         : (languages.find((code) => code.startsWith("en")) ??
           languages[0] ??
           "auto");
+
+  // Mixed speech needs the model trained for it, live and after, so the
+  // language brings its model along and leaving takes it away again.
+  const chooseLanguage = (value: string) => {
+    if (value === HINGLISH) {
+      save({
+        language: value,
+        model: HINGLISH_MODEL,
+        live_model: HINGLISH_MODEL,
+      });
+      return;
+    }
+    save({
+      language: value,
+      model: settings.model === HINGLISH_MODEL ? "" : settings.model,
+      live_model:
+        settings.live_model === HINGLISH_MODEL ? "" : settings.live_model,
+    });
+  };
 
   return (
     <SettingsGroup title={t("meetings.settings.title")}>
@@ -117,6 +153,11 @@ export const MeetingOptions: React.FC<{ state: MeetingState }> = ({
       >
         <Dropdown
           options={[
+            {
+              value: HINGLISH,
+              label: t("meetings.settings.languageHinglish"),
+              description: t("meetings.settings.languageHinglishDescription"),
+            },
             ...(canDetect
               ? [{ value: "auto", label: t("meetings.settings.languageAuto") }]
               : []),
@@ -126,7 +167,7 @@ export const MeetingOptions: React.FC<{ state: MeetingState }> = ({
             })),
           ]}
           selectedValue={language}
-          onSelect={(value) => save({ language: value })}
+          onSelect={chooseLanguage}
         />
       </SettingContainer>
 

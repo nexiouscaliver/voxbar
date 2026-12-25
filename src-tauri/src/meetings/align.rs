@@ -4,6 +4,7 @@
 //! so all of it is unit-tested.
 
 use super::{TranscriptLine, SPEAKER_OTHERS};
+use crate::hindi_script::transliterate_devanagari_to_roman;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
@@ -92,6 +93,14 @@ pub fn split_long(audio: &[f32]) -> Vec<Range<usize>> {
     }
     clips.push(start..audio.len());
     clips
+}
+
+/// The quietest spot in the middle third, for cutting a clip in two.
+pub fn quiet_middle(audio: &[f32]) -> usize {
+    (audio.len() / 3..audio.len() * 2 / 3)
+        .step_by(FRAME)
+        .min_by(|&a, &b| energy(audio, a).total_cmp(&energy(audio, b)))
+        .map_or(audio.len() / 2, |at| at + FRAME / 2)
 }
 
 fn energy(audio: &[f32], at: usize) -> f32 {
@@ -308,6 +317,35 @@ fn normalize(word: &str) -> String {
         .collect()
 }
 
+/// Hindi in Roman letters, without the scraps the Hinglish model leaves at
+/// the end of a clip: "nan", or a word in a script nobody spoke.
+pub fn tidy_hinglish(text: &str) -> String {
+    let foreign = |c: char| {
+        c.is_alphabetic()
+            && !matches!(c, '\0'..='\u{024F}' | '\u{0900}'..='\u{097F}' | '\u{1E00}'..='\u{1EFF}')
+    };
+    let words: Vec<&str> = text
+        .split_whitespace()
+        .filter(|word| !word.contains(foreign))
+        .collect();
+    let mut text = words.join(" ");
+    while let Some(rest) = text.strip_suffix("nan") {
+        if rest.ends_with(char::is_alphabetic) {
+            break;
+        }
+        text.truncate(rest.trim_end().len());
+    }
+    transliterate_devanagari_to_roman(&text)
+}
+
+/// Hinglish has no fixed spelling: the two passes may write "karein" and
+/// "karen" for one word.
+fn same_word(a: &str, b: &str) -> bool {
+    a == b
+        || (a.chars().count().min(b.chars().count()) >= 4
+            && strsim::normalized_levenshtein(a, b) >= 0.75)
+}
+
 /// Flip every run of `value` shorter than `shortest`.
 fn flip_short_runs(flags: &mut [bool], value: bool, shortest: usize) {
     for run in flags.chunk_by_mut(|a, b| a == b) {
@@ -320,7 +358,9 @@ fn flip_short_runs(flags: &mut [bool], value: bool, shortest: usize) {
 /// Which words of `a` belong to the longest common subsequence with `b`,
 /// counting only words said at about the same time.
 fn shared_words(a: &[(i64, String)], b: &[(i64, String)]) -> Vec<bool> {
-    let same = |i: usize, j: usize| a[i].1 == b[j].1 && (a[i].0 - b[j].0).abs() <= ECHO_WINDOW_MS;
+    let same = |i: usize, j: usize| {
+        (a[i].0 - b[j].0).abs() <= ECHO_WINDOW_MS && same_word(&a[i].1, &b[j].1)
+    };
     let width = b.len() + 1;
     let mut best = vec![0u32; (a.len() + 1) * width];
     for i in (0..a.len()).rev() {
@@ -584,6 +624,13 @@ mod tests {
     }
 
     #[test]
+    fn clips_are_halved_at_a_pause() {
+        let mut audio = vec![0.5f32; 12 * S];
+        audio[7 * S..7 * S + 2 * FRAME].fill(0.0);
+        assert!((7 * S..7 * S + 2 * FRAME).contains(&quiet_middle(&audio)));
+    }
+
+    #[test]
     fn windows_keep_the_same_person_under_one_number() {
         let mut known = vec![turn(0, 50, 1), turn(50, 80, 2), turn(80, 100, 1)];
         let mut next = 3;
@@ -675,6 +722,47 @@ mod tests {
             remove_echo(mic, &call)[0].text,
             "How many customers are affected by that? I agree, I'll tell the sales team on Monday."
         );
+    }
+
+    #[test]
+    fn hinglish_is_tidied_without_touching_words() {
+        for (raw, tidy) in [
+            (
+                "Ek achchhi team aur customer.nan",
+                "Ek achchhi team aur customer.",
+            ),
+            ("rahne vaale log ab. \u{432}nan", "rahne vaale log ab."),
+            (
+                "kaamyaab nahin hai. \u{d575} \u{d575}nan",
+                "kaamyaab nahin hai.",
+            ),
+            ("oopar hota hai. nan", "oopar hota hai."),
+            ("Order one Punjabi butternan", "Order one Punjabi butternan"),
+            ("nan", ""),
+            ("यह office है", "yah office hai"),
+        ] {
+            assert_eq!(tidy_hinglish(raw), tidy);
+        }
+    }
+
+    #[test]
+    fn echo_is_found_despite_hinglish_spelling() {
+        let call = [line(
+            "s1",
+            0,
+            5_000,
+            "Kal ka meeting postpone karein, client busy rahega",
+        )];
+        let mic = vec![line(
+            "me",
+            200,
+            5_200,
+            "kal ka meeting postpone karen client busy raheega",
+        )];
+        assert_eq!(remove_echo(mic, &call), vec![]);
+        let reply = "Thik hai, main client ko bata deta hoon";
+        let mic = vec![line("me", 5_200, 8_000, reply)];
+        assert_eq!(remove_echo(mic, &call)[0].text, reply);
     }
 
     #[test]
