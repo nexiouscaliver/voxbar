@@ -124,6 +124,7 @@ fn tidy(lines: Vec<TranscriptLine>) -> Vec<TranscriptLine> {
     let (mine, theirs): (Vec<_>, Vec<_>) = lines.into_iter().partition(|l| l.speaker == SPEAKER_ME);
     let mut lines = align::remove_echo(mine, &theirs);
     lines.extend(theirs);
+    lines.retain(|l| !l.text.trim().is_empty());
     lines.sort_by_key(|l| l.start_ms);
     lines
 }
@@ -164,7 +165,7 @@ impl LiveTrack {
             self.buffer.clear();
             self.buffer_start = 0;
         }
-        for frame in chunk.samples.chunks_exact(FRAME) {
+        for frame in chunk.samples.as_chunks::<FRAME>().0 {
             let voiced = self.vad.is_voice(frame)?;
             self.buffer.extend_from_slice(frame);
             let mut done = self.segmenter.push(voiced);
@@ -213,6 +214,7 @@ mod tests {
             line(SPEAKER_ME, 1_100, "we ship on friday then"),
             line(SPEAKER_OTHERS, 1_000, "We ship on Friday, then."),
             line(SPEAKER_ME, 4_000, "Sounds good to me"),
+            line(SPEAKER_OTHERS, 7_000, " "),
         ]);
         let texts: Vec<_> = lines.iter().map(|l| l.text.as_str()).collect();
         assert_eq!(texts, ["We ship on Friday, then.", "Sounds good to me"]);

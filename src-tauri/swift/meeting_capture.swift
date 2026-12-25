@@ -420,6 +420,7 @@ private final class MeetingCapture {
 
     private func restartMic(announce: Bool) {
         setMicBusy(true)
+        beat(micTrack)
         micControl.async { [self] in
             defer { setMicBusy(false) }
             guard !isClosed else { return }
@@ -451,10 +452,16 @@ private final class MeetingCapture {
             self.beatLock.lock()
             let micStale = !self.micBusy && now - self.micBeat > 4
             let systemStale = now - self.systemBeat > 4
+            let micStuck = self.micBusy && now - self.micBeat > 4
             let micRate = self.micBusy ? nil : self.micRate
             self.beatLock.unlock()
             let rateChanged = micRate.map { nominalSampleRate($0.0) != $0.1 } ?? false
             if micStale || rateChanged { self.restartMic(announce: true) }
+            // Opening a mic takes well under this unless it is blocked, which
+            // Core Audio does silently. Say so now, not after the meeting.
+            if micStuck {
+                self.emit(.micFailed, "it is not responding. Check VoxBar's microphone permission")
+            }
             if systemStale { self.rebuildSystem() }
         }
         timer.resume()

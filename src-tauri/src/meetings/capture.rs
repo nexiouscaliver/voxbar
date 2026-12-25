@@ -211,12 +211,18 @@ fn run_writer(
 
 // Codes of MeetingCaptureEvent in swift/meeting_capture.swift.
 fn note_event(status: &mut CaptureStatus, code: i32, detail: String) {
+    if code == 4 && status.mic_error.as_ref() == Some(&detail) {
+        return;
+    }
     info!("Meeting capture event {code}: {detail}");
     match code {
         1 | 5 => status.system_error = None,
         2 => status.mic_error = None,
         3 => status.system_error = Some(detail),
-        4 => status.mic_error = Some(detail),
+        4 => {
+            status.mic_error = Some(detail);
+            status.mic_name = None;
+        }
         6 => {
             status.mic_error = None;
             status.mic_name = Some(detail);
