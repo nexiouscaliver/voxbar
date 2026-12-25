@@ -765,8 +765,18 @@
         separate_speakers: true,
         live_enabled: false,
         live_model: PARAKEET_ID,
+        pill: "bottom",
+        reminders: true,
+        polish: {
+          own_server: true,
+          base_url: "http://localhost:8000/v1",
+          model: "my-model",
+          instructions: "",
+        },
       },
       speaker_model: null,
+      english_model: null,
+      polish_key: true,
     }),
     list_meetings: () => [clone(state.meeting)],
     get_meeting: () => ({

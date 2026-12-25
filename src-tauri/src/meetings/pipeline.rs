@@ -42,6 +42,8 @@ pub enum Stage {
     Listening,
     Speakers,
     Transcribing,
+    /// A language model is correcting the words.
+    Polishing,
 }
 
 pub struct Plan {

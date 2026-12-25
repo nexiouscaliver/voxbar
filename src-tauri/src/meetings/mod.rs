@@ -17,6 +17,7 @@ mod listen;
 mod live;
 mod pill;
 mod pipeline;
+mod polish;
 mod store;
 mod voiceprint;
 mod watch;
@@ -26,7 +27,7 @@ use crate::managers::model::{
     effective_language, EngineType, ModelInfo, ModelManager, HINGLISH_MODEL_ID,
 };
 use crate::managers::transcription::{meeting_engine, settings_load_spec};
-use crate::settings::get_settings;
+use crate::settings::{get_settings, AppSettings, PostProcessProvider};
 use capture::{Capture, CaptureStatus};
 use live::Live;
 use log::{error, info, warn};
@@ -69,7 +70,26 @@ pub struct MeetingSettings {
     pub pill: PillPosition,
     /// Remind the user of a recording that seems forgotten.
     pub reminders: bool,
+    /// What corrects a transcript when the user asks for it.
+    pub polish: PolishSettings,
 }
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(default)]
+pub struct PolishSettings {
+    /// Use the server below instead of the Post Process page's engine.
+    pub own_server: bool,
+    /// An OpenAI-compatible endpoint, such as `http://localhost:8000/v1`.
+    pub base_url: String,
+    pub model: String,
+    /// Added to the built-in instructions.
+    pub instructions: String,
+}
+
+/// Where the key for the user's own server is kept, with the other keys.
+const POLISH_KEY: &str = "meetings";
+/// A model at home may think for a while about each part.
+const POLISH_TIMEOUT_SECS: u64 = 600;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -89,6 +109,7 @@ impl Default for MeetingSettings {
             live_model: String::new(),
             pill: PillPosition::Bottom,
             reminders: true,
+            polish: PolishSettings::default(),
         }
     }
 }
@@ -135,6 +156,9 @@ pub struct Meeting {
     /// The transcript was changed after the models wrote it.
     #[serde(default)]
     pub edited: bool,
+    /// The language model whose corrections the transcript holds.
+    #[serde(default)]
+    pub polished_by: Option<String>,
     /// Names the user gave speakers, by speaker key.
     #[serde(default)]
     pub speaker_names: BTreeMap<String, String>,
@@ -178,6 +202,8 @@ pub struct MeetingState {
     pub speaker_model: Option<String>,
     /// Id of the model that writes the English parts of mixed speech.
     pub english_model: Option<String>,
+    /// A key for the user's own correction server is saved.
+    pub polish_key: bool,
 }
 
 /// Something in [`MeetingState`] or the meeting list changed.
@@ -201,6 +227,166 @@ pub struct MeetingLevelEvent {
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 pub struct MeetingLiveEvent {
     pub lines: Vec<TranscriptLine>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct MeetingPolishFailedEvent {
+    pub id: String,
+    pub error: String,
+}
+
+/// The language model that corrects transcripts.
+enum Writer {
+    /// An OpenAI-compatible server, the user's or a cloud one.
+    Server {
+        provider: PostProcessProvider,
+        key: String,
+        model: String,
+        timeout_secs: u64,
+    },
+    /// The Post Process page's on-device engine.
+    OnDevice {
+        app: AppHandle,
+        settings: Box<AppSettings>,
+        model: String,
+    },
+}
+
+impl Writer {
+    fn new(app: &AppHandle, settings: &AppSettings) -> Outcome<Self> {
+        let own = &settings.meetings.polish;
+        if own.own_server {
+            let url = own.base_url.trim();
+            let valid = reqwest::Url::parse(url)
+                .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.has_host());
+            if !valid || own.model.trim().is_empty() {
+                return Err("polish-server".into());
+            }
+            let mut provider = settings
+                .post_process_provider("custom")
+                .cloned()
+                .ok_or("polish-server")?;
+            provider.base_url = url.into();
+            return Ok(Self::Server {
+                provider,
+                key: key_of(settings, POLISH_KEY),
+                model: own.model.trim().into(),
+                timeout_secs: POLISH_TIMEOUT_SECS,
+            });
+        }
+        let provider = settings
+            .active_post_process_provider()
+            .cloned()
+            .ok_or("polish-engine")?;
+        let model = settings
+            .post_process_models
+            .get(&provider.id)
+            .filter(|model| !model.trim().is_empty())
+            .cloned()
+            .ok_or("polish-engine")?;
+        if provider.base_url.starts_with("http") {
+            return Ok(Self::Server {
+                key: key_of(settings, &provider.id),
+                timeout_secs: settings
+                    .post_process_timeout_secs_for(&provider.id)
+                    .max(120),
+                provider,
+                model,
+            });
+        }
+        Ok(Self::OnDevice {
+            app: app.clone(),
+            settings: Box::new(settings.clone()),
+            model,
+        })
+    }
+
+    fn name(&self) -> String {
+        match self {
+            Self::Server { model, .. } | Self::OnDevice { model, .. } => {
+                // The file's name says enough about an on-device model.
+                model.rsplit('/').next().unwrap_or(model).into()
+            }
+        }
+    }
+
+    fn chunk_lines(&self) -> usize {
+        match self {
+            Self::Server { .. } => polish::CHUNK_LINES,
+            Self::OnDevice { .. } => polish::CHUNK_LINES_ON_DEVICE,
+        }
+    }
+
+    fn ask(
+        &self,
+        system: &str,
+        message: &str,
+        cancelled: &Arc<AtomicBool>,
+    ) -> anyhow::Result<String> {
+        let flag = Arc::clone(cancelled);
+        let is_cancelled = Arc::new(move || flag.load(Ordering::SeqCst));
+        if is_cancelled() {
+            return Err(Cancelled.into());
+        }
+        let answer = tauri::async_runtime::block_on(async {
+            let work = async {
+                match self {
+                    Self::Server {
+                        provider,
+                        key,
+                        model,
+                        timeout_secs,
+                    } => crate::llm_client::send_chat_completion_with_schema(
+                        provider,
+                        key.clone(),
+                        model,
+                        message.into(),
+                        Some(system.into()),
+                        None,
+                        matches!(provider.id.as_str(), "custom" | "openrouter"),
+                        *timeout_secs,
+                        Some(&*is_cancelled),
+                    )
+                    .await
+                    .map(|done| done.content)
+                    .map_err(|e| anyhow::anyhow!("{e}")),
+                    Self::OnDevice { app, settings, .. } => {
+                        crate::actions::post_process_for_meeting(
+                            app,
+                            settings,
+                            message,
+                            system,
+                            is_cancelled.clone(),
+                        )
+                        .await
+                        .map(Some)
+                        // The log's run record has the engine's own reason.
+                        .ok_or_else(|| anyhow::anyhow!("polish-weak"))
+                    }
+                }
+            };
+            let stop = async {
+                while !is_cancelled() {
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                }
+            };
+            tokio::select! {
+                answer = work => answer,
+                () = stop => Err(Cancelled.into()),
+            }
+        })?;
+        answer
+            .filter(|text| !text.trim().is_empty())
+            .ok_or_else(|| anyhow::anyhow!("the model gave no answer"))
+    }
+}
+
+fn key_of(settings: &AppSettings, id: &str) -> String {
+    settings
+        .post_process_api_keys
+        .get(id)
+        .cloned()
+        .unwrap_or_default()
 }
 
 struct Recording {
@@ -415,6 +601,10 @@ impl MeetingManager {
             settings: self.settings(),
             speaker_model: model_in(&self.models(), SPEAKER_MODEL_REPO),
             english_model: model_in(&self.models(), DEFAULT_MODEL_REPO),
+            polish_key: get_settings(&self.app)
+                .post_process_api_keys
+                .get(POLISH_KEY)
+                .is_some_and(|key| !key.is_empty()),
         }
     }
 
@@ -614,23 +804,7 @@ impl MeetingManager {
             vocabulary: app_settings.custom_words,
         };
 
-        let cancelled = Arc::new(AtomicBool::new(false));
-        {
-            let mut job = lock(&self.job);
-            if job.is_some() {
-                return Err("busy".into());
-            }
-            *job = Some(Running {
-                progress: MeetingProgress {
-                    id: id.to_string(),
-                    stage: Stage::Listening,
-                    done: 0,
-                    total: 0,
-                },
-                cancelled: Arc::clone(&cancelled),
-            });
-        }
-        self.changed();
+        let cancelled = self.begin(id, Stage::Listening)?;
 
         let manager = Arc::clone(self);
         let id = id.to_string();
@@ -642,14 +816,7 @@ impl MeetingManager {
                     engine,
                     cancelled: &cancelled,
                     paused: &manager.paused,
-                    progress: &|stage, done, total| {
-                        if let Some(job) = lock(&manager.job).as_mut() {
-                            job.progress.stage = stage;
-                            job.progress.done = done as u32;
-                            job.progress.total = total as u32;
-                        }
-                        let _ = MeetingsChangedEvent.emit(&manager.app);
-                    },
+                    progress: &|stage, done, total| manager.progress(stage, done, total),
                 }
                 .run(plan)
             });
@@ -670,6 +837,7 @@ impl MeetingManager {
                     meeting.call_end_ms = outcome.report.call_end_ms;
                     meeting.whole = whole;
                     meeting.edited = false;
+                    meeting.polished_by = None;
                     // Speaker numbers are new on every run.
                     meeting.speaker_names.retain(|key, _| key == SPEAKER_ME);
                     manager
@@ -690,6 +858,111 @@ impl MeetingManager {
             manager.changed();
         });
         Ok(())
+    }
+
+    /// Claim the one job there can be. Returns its cancel flag.
+    fn begin(&self, id: &str, stage: Stage) -> Outcome<Arc<AtomicBool>> {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut job = lock(&self.job);
+        if job.is_some() {
+            return Err("busy".into());
+        }
+        *job = Some(Running {
+            progress: MeetingProgress {
+                id: id.to_string(),
+                stage,
+                done: 0,
+                total: 0,
+            },
+            cancelled: Arc::clone(&cancelled),
+        });
+        drop(job);
+        self.changed();
+        Ok(cancelled)
+    }
+
+    pub fn set_polish_key(&self, key: &str) {
+        let mut settings = get_settings(&self.app);
+        settings
+            .post_process_api_keys
+            .insert(POLISH_KEY.into(), key.trim().into());
+        crate::settings::write_settings(&self.app, settings);
+        self.changed();
+    }
+
+    /// Have a language model correct the transcript.
+    pub fn polish(self: &Arc<Self>, id: &str) -> Outcome<()> {
+        let lines = self.store.lines(id)?;
+        let app_settings = get_settings(&self.app);
+        let writer = Writer::new(&self.app, &app_settings)?;
+        let cancelled = self.begin(id, Stage::Polishing)?;
+        let manager = Arc::clone(self);
+        let id = id.to_string();
+        std::thread::spawn(move || {
+            let run = std::panic::AssertUnwindSafe(|| -> anyhow::Result<()> {
+                let meeting = manager.store.load(&id).map_err(anyhow::Error::msg)?;
+                let request = polish::Request {
+                    lines: &lines,
+                    speaker: &|key| store::speaker_name(&meeting, key),
+                    vocabulary: &app_settings.custom_words,
+                    instructions: &app_settings.meetings.polish.instructions,
+                    chunk_lines: writer.chunk_lines(),
+                };
+                let polished = polish::polish(
+                    &request,
+                    &|system, message| writer.ask(system, message, &cancelled),
+                    &|done, total| manager.progress(Stage::Polishing, done, total),
+                )?;
+                manager
+                    .store
+                    .save_polished(&id, polished.lines, writer.name())
+                    .map_err(anyhow::Error::msg)
+            });
+            let result = std::panic::catch_unwind(run)
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("correcting the transcript crashed")));
+            if let Err(e) = result {
+                if !e.is::<Cancelled>() {
+                    error!("Correcting meeting {id} failed: {e:#}");
+                    let _ = MeetingPolishFailedEvent {
+                        id: id.clone(),
+                        error: format!("{e:#}"),
+                    }
+                    .emit(&manager.app);
+                }
+            }
+            *lock(&manager.job) = None;
+            manager.changed();
+        });
+        Ok(())
+    }
+
+    /// Ask the user's own server for a word, to see that it answers.
+    pub fn test_polish(&self) -> Outcome<String> {
+        let settings = get_settings(&self.app);
+        let writer = Writer::new(&self.app, &settings)?;
+        writer
+            .ask(
+                "Answer with one short sentence.",
+                "Say that you are ready.",
+                &Arc::new(AtomicBool::new(false)),
+            )
+            .map_err(|e| format!("{e:#}"))
+    }
+
+    pub fn unpolish(&self, id: &str) -> Outcome<()> {
+        self.not_working_on(id)?;
+        self.store.unpolish(id)?;
+        self.changed();
+        Ok(())
+    }
+
+    fn progress(&self, stage: Stage, done: usize, total: usize) {
+        if let Some(job) = lock(&self.job).as_mut() {
+            job.progress.stage = stage;
+            job.progress.done = done as u32;
+            job.progress.total = total as u32;
+        }
+        let _ = MeetingsChangedEvent.emit(&self.app);
     }
 
     pub fn cancel_transcription(&self) {
@@ -840,5 +1113,60 @@ fn level_event(status: &CaptureStatus, live_error: Option<String>) -> MeetingLev
         system_error: status.system_error.clone(),
         write_error: status.write_error.clone(),
         live_error,
+    }
+}
+
+#[cfg(test)]
+mod polish_live {
+    use super::*;
+
+    /// `POLISH_URL`, `POLISH_MODEL` and `POLISH_LINES` (a transcript.json).
+    #[test]
+    #[ignore = "needs a language model server"]
+    fn a_real_server_corrects_a_transcript() {
+        let set = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("set {name}"));
+        let provider = PostProcessProvider {
+            id: "custom".into(),
+            label: "Test".into(),
+            base_url: set("POLISH_URL"),
+            allow_base_url_edit: true,
+            models_endpoint: None,
+            supports_structured_output: false,
+            default_timeout_secs: 60,
+        };
+        let writer = Writer::Server {
+            provider,
+            key: String::new(),
+            model: set("POLISH_MODEL"),
+            timeout_secs: POLISH_TIMEOUT_SECS,
+        };
+        let lines: Vec<TranscriptLine> =
+            serde_json::from_slice(&std::fs::read(set("POLISH_LINES")).unwrap()).unwrap();
+        let words: Vec<String> = std::env::var("POLISH_WORDS")
+            .map(|w| w.split(',').map(str::to_string).collect())
+            .unwrap_or_default();
+        let request = polish::Request {
+            lines: &lines,
+            speaker: &|key| key.to_string(),
+            vocabulary: &words,
+            instructions: "",
+            chunk_lines: polish::CHUNK_LINES,
+        };
+        let started = std::time::Instant::now();
+        let never = Arc::new(AtomicBool::new(false));
+        let polished =
+            polish::polish(&request, &|s, m| writer.ask(s, m, &never), &|_, _| {}).unwrap();
+        for (old, new) in lines.iter().zip(&polished.lines) {
+            if old.text != new.text {
+                println!("- {}\n+ {}", old.text, new.text);
+            }
+        }
+        println!(
+            "{} of {} changed, {} untouched, {:.0?}",
+            polished.changed,
+            lines.len(),
+            polished.untouched,
+            started.elapsed()
+        );
     }
 }

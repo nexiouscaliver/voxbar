@@ -19,6 +19,8 @@ const INFO_FILE: &str = "meeting.json";
 const TRANSCRIPT_FILE: &str = "transcript.json";
 /// The models' version, kept once the user changes the transcript.
 const ORIGINAL_FILE: &str = "transcript.original.json";
+/// What a language model's corrections replaced.
+const UNPOLISHED_FILE: &str = "transcript.uncorrected.json";
 const MARKDOWN_FILE: &str = "transcript.md";
 /// How the transcript was made: see [`super::pipeline::Report`].
 const REPORT_FILE: &str = "how.json";
@@ -71,6 +73,7 @@ impl Store {
             call_end_ms: None,
             whole: false,
             edited: false,
+            polished_by: None,
             speaker_names: BTreeMap::new(),
         };
         write_json(&self.root.join(&meeting.id).join(INFO_FILE), &meeting)?;
@@ -102,10 +105,8 @@ impl Store {
     ) -> Result<()> {
         let folder = self.root.join(&meeting.id);
         write_json(&folder.join(REPORT_FILE), report)?;
-        if let Err(e) = fs::remove_file(folder.join(ORIGINAL_FILE)) {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                return Err(e).context("replacing the earlier transcript");
-            }
+        for stale in [ORIGINAL_FILE, UNPOLISHED_FILE] {
+            remove_if_there(&folder.join(stale))?;
         }
         write_json(&folder.join(TRANSCRIPT_FILE), &lines)?;
         self.save(meeting)
@@ -130,6 +131,47 @@ impl Store {
         write().map_err(|e| format!("{e:#}"))
     }
 
+    /// Save a language model's corrections; [`Self::unpolish`] takes them back.
+    pub fn save_polished(
+        &self,
+        id: &str,
+        lines: Vec<TranscriptLine>,
+        model: String,
+    ) -> Result<(), String> {
+        let folder = self.folder(id)?;
+        // A second round of corrections still goes back to before the first.
+        let before = folder.join(UNPOLISHED_FILE);
+        if !before.exists() {
+            fs::read(folder.join(TRANSCRIPT_FILE))
+                .map_err(anyhow::Error::from)
+                .and_then(|bytes| write_file(&before, &bytes))
+                .map_err(|e| format!("{e:#}"))?;
+        }
+        self.save_edited(id, lines)?;
+        let mut meeting = self.load(id)?;
+        meeting.polished_by = Some(model);
+        self.save(&meeting).map_err(|e| format!("{e:#}"))
+    }
+
+    pub fn unpolish(&self, id: &str) -> Result<(), String> {
+        let folder = self.folder(id)?;
+        let before = folder.join(UNPOLISHED_FILE);
+        if !before.exists() {
+            return Ok(());
+        }
+        let lines = read_json(&before).map_err(|e| format!("{e:#}"))?;
+        self.save_edited(id, lines)?;
+        remove_if_there(&before).map_err(|e| format!("{e:#}"))?;
+        let mut meeting = self.load(id)?;
+        meeting.polished_by = None;
+        self.save(&meeting).map_err(|e| format!("{e:#}"))
+    }
+
+    /// Lines as they are now.
+    pub fn lines(&self, id: &str) -> Result<Vec<TranscriptLine>, String> {
+        read_json(&self.folder(id)?.join(TRANSCRIPT_FILE)).map_err(|_| "not-transcribed".into())
+    }
+
     pub fn restore(&self, id: &str) -> Result<(), String> {
         let folder = self.folder(id)?;
         let mut meeting = self.load(id)?;
@@ -137,8 +179,10 @@ impl Store {
         if !original.exists() {
             return Ok(());
         }
+        remove_if_there(&folder.join(UNPOLISHED_FILE)).map_err(|e| format!("{e:#}"))?;
         fs::rename(&original, folder.join(TRANSCRIPT_FILE)).map_err(|e| e.to_string())?;
         meeting.edited = false;
+        meeting.polished_by = None;
         self.save(&meeting).map_err(|e| format!("{e:#}"))
     }
 
@@ -233,6 +277,15 @@ pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     write_file(path, &serde_json::to_vec_pretty(value)?)
 }
 
+fn remove_if_there(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("removing {}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Replace a file in one step, so a crash leaves the old one or the new one.
 fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
     let partial = path.with_extension("partial");
@@ -248,7 +301,7 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
     serde_json::from_slice(&bytes).with_context(|| format!("reading {}", path.display()))
 }
 
-fn speaker_name(meeting: &Meeting, key: &str) -> String {
+pub fn speaker_name(meeting: &Meeting, key: &str) -> String {
     if let Some(name) = meeting.speaker_names.get(key) {
         return name.clone();
     }
@@ -389,6 +442,38 @@ mod tests {
             .unwrap();
         store.restore(&id).unwrap();
         assert_eq!(store.detail(&id).unwrap().lines, [line(0, "again")]);
+    }
+
+    #[test]
+    fn corrections_can_be_taken_back_without_losing_earlier_edits() {
+        let (_dir, store) = store();
+        let mut meeting = store.create().unwrap();
+        meeting.status = MeetingStatus::Transcribed;
+        let id = meeting.id.clone();
+        let line = |text: &str| {
+            vec![TranscriptLine {
+                speaker: "me".into(),
+                start_ms: 0,
+                end_ms: 500,
+                text: text.into(),
+            }]
+        };
+        store
+            .save_transcript(&meeting, &line("written"), &Report::default())
+            .unwrap();
+        store.save_edited(&id, line("edited")).unwrap();
+        store
+            .save_polished(&id, line("polished"), "A".into())
+            .unwrap();
+        store
+            .save_polished(&id, line("polished twice"), "B".into())
+            .unwrap();
+        assert_eq!(store.load(&id).unwrap().polished_by, Some("B".into()));
+        store.unpolish(&id).unwrap();
+        assert_eq!(store.lines(&id).unwrap(), line("edited"));
+        assert_eq!(store.load(&id).unwrap().polished_by, None);
+        store.restore(&id).unwrap();
+        assert_eq!(store.lines(&id).unwrap(), line("written"));
     }
 
     #[test]
