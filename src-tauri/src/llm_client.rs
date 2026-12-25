@@ -748,12 +748,9 @@ async fn send_chat_completion_once(
         && matches!(status.as_u16(), 400 | 422)
         && !request_body.reasoning.is_empty()
     {
-        let error_text = response.text().await.unwrap_or_else(|e| {
-            report_reqwest_error("Failed to read reasoning rejection response", &e)
-        });
+        // Not the body: it can quote the text that was sent.
         info!(
-            "Endpoint rejected request with reasoning disabled (status {}): {}. Retrying without reasoning fields",
-            status, error_text
+            "Endpoint rejected request with reasoning disabled (status {status}). Retrying without reasoning fields"
         );
 
         request_body.reasoning = ReasoningParams::default();
