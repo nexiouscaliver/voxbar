@@ -29,7 +29,12 @@
     "secureInputWarning": "⚠ Сочетания клавиш заблокированы Secure Input",
     "postProcessPrompt": "Запрос постобработки",
     "meetingStart": "Start Recording Meeting",
-    "meetingStop": "Stop Recording Meeting"
+    "meetingStop": "Stop Recording Meeting",
+    "meetingRemindTitle": "VoxBar is still recording",
+    "meetingRemindOver": "The call seems to be over. The recording is {{minutes}} minutes long.",
+    "meetingRemindQuiet": "Nobody has spoken for a while. The recording is {{minutes}} minutes long.",
+    "meetingRemindLong": "This meeting has been recording for {{minutes}} minutes.",
+    "meetingRemindKeep": "Keep Recording"
   },
   "trayCopyOutcome": {
     "copied": "Диктовка скопирована в буфер обмена.",
@@ -1543,7 +1548,15 @@
       "notDownloaded": "not downloaded",
       "download": "Download {{name}} ({{size}})",
       "downloading": "Downloading {{name}}: {{percent}}%",
-      "englishModelMissing": "English lines will be more accurate with a second model. VoxBar uses it for the English parts and Hinglish Apex for the Hindi parts."
+      "englishModelMissing": "English lines will be more accurate with a second model. VoxBar uses it for the English parts and Hinglish Apex for the Hindi parts.",
+      "pill": "On-screen recording pill",
+      "pillDescription": "A small timer stays on screen while a meeting is recorded. Click it for levels and Stop.",
+      "pillOff": "Off",
+      "pillTop": "Top of the screen",
+      "pillBottom": "Bottom of the screen",
+      "reminders": "Remind me if I forget to stop",
+      "remindersDescription": "A notification when the call seems over, when nobody has spoken for a while, and every hour.",
+      "whileRecording": "While recording"
     },
     "list": {
       "title": "Recordings",
@@ -1595,6 +1608,12 @@
       "memory": "Not enough free memory for this model. Close some apps or pick a smaller model.",
       "busy": "Another meeting is being transcribed.",
       "recording": "Stop the current recording first."
+    },
+    "pill": {
+      "open": "Meeting recording, {{time}}. Show controls",
+      "close": "Show less",
+      "page": "Open in VoxBar",
+      "stopFailed": "Could not stop: {{error}}"
     }
   }
 }

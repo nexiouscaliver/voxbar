@@ -21,6 +21,8 @@ mod managers;
 mod meetings;
 mod memory;
 mod notification_permission;
+#[cfg(target_os = "macos")]
+mod notify;
 mod number_format;
 mod overlay;
 mod paste_tx;
@@ -254,6 +256,12 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     // Companion devices (phones as remote mics). Honors the OFF-by-default
     // setting: an inert manager with no listener/threads until enabled.
     companion::init(app_handle);
+
+    #[cfg(target_os = "macos")]
+    {
+        let app = app_handle.clone();
+        notify::listen(move |activation| persistent_notice::activated(&app, activation));
+    }
 
     // Also rescues a recording cut short by a crash or a forced quit.
     meetings::init(app_handle);
@@ -1497,6 +1505,8 @@ fn build_specta_builder() -> Builder<tauri::Wry> {
             meetings::commands::delete_meeting,
             meetings::commands::open_meeting_folder,
             meetings::commands::set_meeting_settings,
+            meetings::commands::open_meeting_pill,
+            meetings::commands::show_meetings_page,
             commands::history::get_history_entries,
             commands::history::get_recent_companion_entries,
             commands::history::toggle_history_entry_saved,

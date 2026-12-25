@@ -118,3 +118,23 @@ pub async fn set_meeting_settings(
     })
     .await
 }
+
+/// Open or close the pill's card.
+#[tauri::command]
+#[specta::specta]
+pub async fn open_meeting_pill(
+    app: AppHandle,
+    meetings: Meetings<'_>,
+    open: bool,
+) -> Result<(), String> {
+    super::pill::resize(&app, open, meetings.settings().pill);
+    Ok(())
+}
+
+/// Bring VoxBar forward on the Meetings page.
+#[tauri::command]
+#[specta::specta]
+pub async fn show_meetings_page(app: AppHandle) -> Result<(), String> {
+    crate::persistent_notice::open_target(&app, "meeting-reminder", "meetings");
+    Ok(())
+}
