@@ -91,7 +91,7 @@ pub struct PolishSettings {
 }
 
 /// Where the key for the user's own server is kept, with the other keys.
-const POLISH_KEY: &str = "meetings";
+pub const POLISH_KEY: &str = "meetings";
 /// A model at home may think for a while about each part.
 const POLISH_TIMEOUT_SECS: u64 = 600;
 
@@ -353,7 +353,11 @@ impl Writer {
                     )
                     .await
                     .map(|done| done.content)
-                    .map_err(|e| anyhow::anyhow!("{e}")),
+                    .map_err(|e| {
+                        let class = crate::post_process_runs::failure_class_str(e.class);
+                        warn!("The correction server failed: {class}");
+                        anyhow::anyhow!("{e}")
+                    }),
                     Self::OnDevice { app, settings, .. } => {
                         crate::actions::post_process_for_meeting(
                             app,
@@ -383,6 +387,12 @@ impl Writer {
             .filter(|text| !text.trim().is_empty())
             .ok_or_else(|| anyhow::anyhow!("the model gave no answer"))
     }
+}
+
+/// Scheme, host and port.
+fn origin(url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(url.trim()).ok()?;
+    Some(url.origin().ascii_serialization())
 }
 
 fn key_of(settings: &AppSettings, id: &str) -> String {
@@ -584,6 +594,10 @@ impl MeetingManager {
     pub fn save_settings(&self, meetings: MeetingSettings) {
         let mut settings = get_settings(&self.app);
         let position = meetings.pill;
+        // A key goes to the server it was typed for and nowhere else.
+        if origin(&meetings.polish.base_url) != origin(&settings.meetings.polish.base_url) {
+            settings.post_process_api_keys.remove(POLISH_KEY);
+        }
         settings.meetings = meetings;
         crate::settings::write_settings(&self.app, settings);
         if self.is_recording() {
@@ -935,7 +949,7 @@ impl MeetingManager {
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("correcting the transcript crashed")));
             if let Err(e) = result {
                 if !e.is::<Cancelled>() {
-                    error!("Correcting meeting {id} failed: {e:#}");
+                    error!("Correcting meeting {id} failed");
                     *lock(&manager.polish_failure) = Some(format!("{e:#}"));
                     let _ = MeetingPolishFailedEvent {
                         id: id.clone(),
@@ -1127,6 +1141,25 @@ fn level_event(status: &CaptureStatus, live_error: Option<String>) -> MeetingLev
         system_error: status.system_error.clone(),
         write_error: status.write_error.clone(),
         live_error,
+    }
+}
+
+#[cfg(test)]
+mod polish_key {
+    use super::origin;
+
+    #[test]
+    fn a_key_stays_with_its_server() {
+        let home = origin("http://localhost:8000/v1");
+        assert_eq!(home, origin(" http://localhost:8000/v2 "));
+        for other in [
+            "",
+            "https://localhost:8000/v1",
+            "http://localhost:8001/v1",
+            "http://localhost.example.com:8000/v1",
+        ] {
+            assert_ne!(home, origin(other), "{other}");
+        }
     }
 }
 

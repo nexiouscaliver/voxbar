@@ -78,7 +78,8 @@ pub fn polish(
                 if failures >= MAX_FAILURES_IN_A_ROW || chunk.len() == lines.len() {
                     return Err(e);
                 }
-                warn!("Correcting meeting lines {chunk:?} failed: {e:#}");
+                // Not the reason: a server may quote the transcript in it.
+                warn!("Correcting meeting lines {chunk:?} failed");
                 BTreeMap::new()
             }
         };
