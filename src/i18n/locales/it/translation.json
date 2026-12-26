@@ -1566,7 +1566,15 @@
       "callEnded": "The call ended at {{end}}, but the recording ran on for {{extra}} more. Only the call was transcribed. The full recording is kept.",
       "callEndedAll": "The call ended at {{end}}. This transcript also covers the {{extra}} recorded after it.",
       "transcribeWhole": "Transcribe everything",
-      "transcribeCall": "Only the call"
+      "transcribeCall": "Only the call",
+      "id": "Meeting ID {{id}}. Click to copy",
+      "idCopied": "Meeting ID copied",
+      "edit": "Edit transcript",
+      "editDone": "Done",
+      "edited": "Edited",
+      "againConfirm": "This replaces the transcript, including your changes to it. The recording is not affected.",
+      "againTitle": "Transcribe again",
+      "idLabel": "ID {{id}}"
     },
     "speaker": {
       "me": "Me",
@@ -1585,13 +1593,38 @@
       "speaker-model-missing": "Download the speaker model first, or turn off Separate speakers.",
       "memory": "Not enough free memory for this model. Close some apps or pick a smaller model.",
       "busy": "Another meeting is being transcribed.",
-      "recording": "Stop the current recording first."
+      "recording": "Stop the current recording first.",
+      "not-transcribed": "Transcribe the meeting first."
     },
     "pill": {
       "open": "Meeting recording, {{time}}. Show controls",
       "close": "Show less",
       "page": "Open in VoxBar",
       "stopFailed": "Could not stop: {{error}}"
+    },
+    "edit": {
+      "undo": "Undo",
+      "restore": "Restore original",
+      "restoreConfirm": "Discard every change and go back to the transcript as it was first written?",
+      "hint": "Click any text to change it. Every change is saved at once.",
+      "find": "Find",
+      "replace": "Replace with",
+      "replaceAll": "Replace {{count}}",
+      "speakers": "Speakers",
+      "speakerLines": "Lines: {{count}}, {{time}}",
+      "merge": "Merge into…",
+      "mergeLabel": "Merge {{name}} into another speaker",
+      "lineSpeaker": "Who said this",
+      "newSpeaker": "New speaker",
+      "play": "Play this part",
+      "stop": "Stop playing",
+      "split": "Split here",
+      "join": "Join to the line above",
+      "remove": "Delete this line",
+      "removeAfter": "Delete everything after",
+      "removeBefore": "Delete everything before",
+      "more": "More",
+      "text": "What was said"
     }
   }
 }

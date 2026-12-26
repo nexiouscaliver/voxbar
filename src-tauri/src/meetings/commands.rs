@@ -1,6 +1,9 @@
 //! Tauri commands for the Meetings page.
 
-use super::{Meeting, MeetingDetail, MeetingManager, MeetingSettings, MeetingState};
+use super::{
+    Meeting, MeetingDetail, MeetingManager, MeetingSettings, MeetingState, TranscriptLine,
+};
+use base64::Engine;
 use std::sync::Arc;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
@@ -137,4 +140,36 @@ pub async fn open_meeting_pill(
 pub async fn show_meetings_page(app: AppHandle) -> Result<(), String> {
     crate::persistent_notice::open_target(&app, "meeting-reminder", "meetings");
     Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_meeting_lines(
+    meetings: Meetings<'_>,
+    id: String,
+    lines: Vec<TranscriptLine>,
+) -> Result<(), String> {
+    blocking(meetings, move |m| m.save_lines(&id, lines)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn restore_meeting_lines(meetings: Meetings<'_>, id: String) -> Result<(), String> {
+    blocking(meetings, move |m| m.restore_lines(&id)).await
+}
+
+/// Part of the recording as a base64 WAV file.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_meeting_clip(
+    meetings: Meetings<'_>,
+    id: String,
+    start_ms: i64,
+    end_ms: i64,
+) -> Result<String, String> {
+    blocking(meetings, move |m| {
+        let wav = m.clip(&id, start_ms, end_ms)?;
+        Ok(base64::engine::general_purpose::STANDARD.encode(wav))
+    })
+    .await
 }

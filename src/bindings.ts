@@ -1637,6 +1637,33 @@ async openMeetingPill(open: boolean) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+async saveMeetingLines(id: string, lines: TranscriptLine[]) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("save_meeting_lines", { id, lines }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async restoreMeetingLines(id: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("restore_meeting_lines", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Part of the recording as a base64 WAV file.
+ */
+async getMeetingClip(id: string, startMs: number, endMs: number) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_meeting_clip", { id, startMs, endMs }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * Bring VoxBar forward on the Meetings page.
  */
@@ -2439,6 +2466,10 @@ call_end_ms?: number | null;
  * The transcript covers what was recorded after the call too.
  */
 whole?: boolean; 
+/**
+ * The transcript was changed after the models wrote it.
+ */
+edited?: boolean; 
 /**
  * Names the user gave speakers, by speaker key.
  */
