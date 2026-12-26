@@ -1523,6 +1523,8 @@ fn build_specta_builder() -> Builder<tauri::Wry> {
             meetings::commands::polish_meeting,
             meetings::commands::get_mcp_program,
             meetings::commands::unpolish_meeting,
+            meetings::commands::write_meeting_note,
+            meetings::commands::edit_meeting_note,
             meetings::commands::test_meeting_polish,
             meetings::commands::set_meeting_polish_key,
             meetings::commands::save_meeting_lines,

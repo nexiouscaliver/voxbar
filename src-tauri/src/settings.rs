@@ -1374,6 +1374,8 @@ pub const PROMPT_ASR_PREAMBLE: &str = "The text above is an automatic speech rec
 /// prompt below 40% of the original length is its core use case, not a
 /// failure), while every other guard still applies.
 pub const PROMPT_ENHANCER_TEMPLATE_ID: &str = "prompt_enhancer";
+/// The run id of documents written from a meeting. Not a template.
+pub const MEETING_NOTES_TEMPLATE_ID: &str = "meeting_notes";
 
 /// One built-in template's full definition, including the prior
 /// generation's cleanup rules (generation 1) so the versioned reseed

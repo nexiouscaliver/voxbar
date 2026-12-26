@@ -3,8 +3,12 @@
 //! `transcript.json` and `transcript.md`.
 
 use super::capture::{repair_wav, MIC_FILE, SYSTEM_FILE};
+use super::notes::NotePreset;
 use super::pipeline::Report;
-use super::{Meeting, MeetingDetail, MeetingStatus, TranscriptLine, SPEAKER_ME, SPEAKER_OTHERS};
+use super::polish::PolishPreset;
+use super::{
+    Meeting, MeetingDetail, MeetingNote, MeetingStatus, TranscriptLine, SPEAKER_ME, SPEAKER_OTHERS,
+};
 use anyhow::{Context, Result};
 use chrono::{Local, TimeZone};
 use log::{error, info, warn};
@@ -24,6 +28,9 @@ const UNPOLISHED_FILE: &str = "transcript.uncorrected.json";
 const MARKDOWN_FILE: &str = "transcript.md";
 /// How the transcript was made: see [`super::pipeline::Report`].
 const REPORT_FILE: &str = "how.json";
+/// Documents written from the transcript, and a copy to read.
+const NOTES_FILE: &str = "notes.json";
+const NOTES_MARKDOWN_FILE: &str = "notes.md";
 pub const LIVE_FILE: &str = "live.json";
 
 pub struct Store {
@@ -74,6 +81,7 @@ impl Store {
             whole: false,
             edited: false,
             polished_by: None,
+            polished_as: None,
             speaker_names: BTreeMap::new(),
         };
         write_json(&self.root.join(&meeting.id).join(INFO_FILE), &meeting)?;
@@ -137,6 +145,7 @@ impl Store {
         id: &str,
         lines: Vec<TranscriptLine>,
         model: String,
+        preset: PolishPreset,
     ) -> Result<(), String> {
         let folder = self.folder(id)?;
         // A second round of corrections still goes back to before the first.
@@ -150,6 +159,7 @@ impl Store {
         self.save_edited(id, lines)?;
         let mut meeting = self.load(id)?;
         meeting.polished_by = Some(model);
+        meeting.polished_as = Some(preset);
         self.save(&meeting).map_err(|e| format!("{e:#}"))
     }
 
@@ -164,6 +174,7 @@ impl Store {
         remove_if_there(&before).map_err(|e| format!("{e:#}"))?;
         let mut meeting = self.load(id)?;
         meeting.polished_by = None;
+        meeting.polished_as = None;
         self.save(&meeting).map_err(|e| format!("{e:#}"))
     }
 
@@ -189,6 +200,7 @@ impl Store {
         fs::rename(&original, folder.join(TRANSCRIPT_FILE)).map_err(|e| e.to_string())?;
         meeting.edited = false;
         meeting.polished_by = None;
+        meeting.polished_as = None;
         self.save(&meeting).map_err(|e| format!("{e:#}"))
     }
 
@@ -224,9 +236,106 @@ impl Store {
         Ok(MeetingDetail {
             markdown: markdown(&meeting, &lines),
             live_lines: read_json(&folder.join(LIVE_FILE)).unwrap_or_default(),
+            notes: self.notes(id)?,
             meeting,
             lines,
         })
+    }
+
+    /// Documents written from the transcript, oldest first.
+    pub fn notes(&self, id: &str) -> Result<Vec<MeetingNote>, String> {
+        let path = self.folder(id)?.join(NOTES_FILE);
+        if !path.exists() {
+            return Ok(Vec::new());
+        }
+        let mut notes: Vec<MeetingNote> = read_json(&path).map_err(|e| format!("{e:#}"))?;
+        let now = self.transcript_text(id).map(|text| fingerprint(&text));
+        for note in &mut notes {
+            note.outdated = now.as_ref() != Ok(&note.made_from);
+        }
+        Ok(notes)
+    }
+
+    /// Save a document in place of the last one of its kind.
+    pub fn save_note(&self, id: &str, note: MeetingNote) -> Result<(), String> {
+        let mut notes = self.notes(id)?;
+        match notes.iter_mut().find(|old| old.preset == note.preset) {
+            Some(old) => *old = note,
+            None => notes.push(note),
+        }
+        self.write_notes(id, &notes)
+    }
+
+    /// Change a document's words. Without any, it goes.
+    pub fn edit_note(&self, id: &str, preset: NotePreset, text: &str) -> Result<(), String> {
+        let mut notes = self.notes(id)?;
+        if text.trim().is_empty() {
+            notes.retain(|note| note.preset != preset);
+        } else {
+            let note = notes
+                .iter_mut()
+                .find(|note| note.preset == preset)
+                .ok_or("there is no such note")?;
+            note.text = text.trim().into();
+            note.edited = true;
+        }
+        self.write_notes(id, &notes)
+    }
+
+    fn write_notes(&self, id: &str, notes: &[MeetingNote]) -> Result<(), String> {
+        let folder = self.folder(id)?;
+        let write = || -> Result<()> {
+            if notes.is_empty() {
+                remove_if_there(&folder.join(NOTES_FILE))?;
+                return remove_if_there(&folder.join(NOTES_MARKDOWN_FILE));
+            }
+            write_json(&folder.join(NOTES_FILE), &notes)?;
+            let mut out = String::new();
+            for note in notes {
+                out.push_str(&format!("# {}\n\n{}\n\n", note.preset.title(), note.text));
+            }
+            write_file(&folder.join(NOTES_MARKDOWN_FILE), out.as_bytes())
+        };
+        write().map_err(|e| format!("{e:#}"))
+    }
+
+    /// The transcript as a language model reads it, a line for each.
+    pub fn transcript_text(&self, id: &str) -> Result<String, String> {
+        let meeting = self.load(id)?;
+        Ok(self
+            .lines(id)?
+            .iter()
+            .map(|line| {
+                format!(
+                    "[{}] {}: {}\n",
+                    clock(line.start_ms),
+                    speaker_name(&meeting, &line.speaker),
+                    line.text.replace('\n', " ")
+                )
+            })
+            .collect())
+    }
+
+    /// What a language model is told about the meeting, besides the words.
+    pub fn about(&self, id: &str) -> Result<String, String> {
+        let meeting = self.load(id)?;
+        let mut people: Vec<String> = Vec::new();
+        for line in self.lines(id)? {
+            let name = speaker_name(&meeting, &line.speaker);
+            if !people.contains(&name) {
+                people.push(name);
+            }
+        }
+        let mut about = String::new();
+        if !meeting.title.is_empty() {
+            about.push_str(&format!("Title: {}\n", meeting.title));
+        }
+        // With the weekday, "by Friday" can be understood.
+        if let Some(date) = Local.timestamp_opt(meeting.started_at, 0).single() {
+            about.push_str(&format!("Date: {}\n", date.format("%A, %-d %B %Y, %H:%M")));
+        }
+        about.push_str(&format!("People: {}\n", people.join(", ")));
+        Ok(about)
     }
 
     pub fn delete(&self, id: &str) -> Result<(), String> {
@@ -277,6 +386,15 @@ impl Store {
         #[allow(clippy::unnecessary_cast)]
         Some(stats.f_bavail as u64 * stats.f_frsize as u64)
     }
+}
+
+/// Changes when the text does.
+pub fn fingerprint(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes())[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
@@ -469,10 +587,15 @@ mod tests {
             .unwrap();
         store.save_edited(&id, line("edited")).unwrap();
         store
-            .save_polished(&id, line("polished"), "A".into())
+            .save_polished(&id, line("polished"), "A".into(), PolishPreset::Fix)
             .unwrap();
         store
-            .save_polished(&id, line("polished twice"), "B".into())
+            .save_polished(
+                &id,
+                line("polished twice"),
+                "B".into(),
+                PolishPreset::English,
+            )
             .unwrap();
         assert_eq!(store.load(&id).unwrap().polished_by, Some("B".into()));
         store.unpolish(&id).unwrap();
@@ -480,6 +603,69 @@ mod tests {
         assert_eq!(store.load(&id).unwrap().polished_by, None);
         store.restore(&id).unwrap();
         assert_eq!(store.lines(&id).unwrap(), line("written"));
+    }
+
+    #[test]
+    fn notes_are_kept_beside_the_transcript_and_know_when_it_changed() {
+        let (_dir, store) = store();
+        let mut meeting = store.create().unwrap();
+        meeting.status = MeetingStatus::Transcribed;
+        let id = meeting.id.clone();
+        let line = |text: &str| TranscriptLine {
+            speaker: "s1".into(),
+            start_ms: 61_000,
+            end_ms: 62_000,
+            text: text.into(),
+        };
+        store
+            .save_transcript(&meeting, &[line("Ship on Friday")], &Report::default())
+            .unwrap();
+        let text = store.transcript_text(&id).unwrap();
+        assert_eq!(text, "[00:01:01] Speaker 1: Ship on Friday\n");
+        assert!(store.about(&id).unwrap().ends_with("People: Speaker 1\n"));
+
+        let note = |preset, text: &str| MeetingNote {
+            preset,
+            text: text.into(),
+            model: "m".into(),
+            made_at: 1,
+            made_from: fingerprint(&store.transcript_text(&id).unwrap()),
+            edited: false,
+            outdated: false,
+        };
+        let read = || store.detail(&id).unwrap().notes;
+        store
+            .save_note(&id, note(NotePreset::ToDo, "- [ ] Ship"))
+            .unwrap();
+        store
+            .save_note(&id, note(NotePreset::Summary, "Short."))
+            .unwrap();
+        store
+            .save_note(&id, note(NotePreset::ToDo, "- [ ] Ship it"))
+            .unwrap();
+        assert_eq!(read().len(), 2);
+        assert_eq!(
+            (read()[0].text.as_str(), read()[0].outdated),
+            ("- [ ] Ship it", false)
+        );
+
+        // A new name changes what the notes should say.
+        meeting.speaker_names.insert("s1".into(), "Asha".into());
+        store.save(&meeting).unwrap();
+        assert!(read().iter().all(|note| note.outdated));
+
+        store
+            .edit_note(&id, NotePreset::ToDo, "- [x] Ship it")
+            .unwrap();
+        assert!(read()[0].edited && !read()[1].edited);
+        let exported = store.folder(&id).unwrap().join(NOTES_MARKDOWN_FILE);
+        assert!(fs::read_to_string(&exported)
+            .unwrap()
+            .contains("# To-do list\n\n- [x] Ship it"));
+        assert!(store.edit_note(&id, NotePreset::Minutes, "x").is_err());
+        store.edit_note(&id, NotePreset::ToDo, " ").unwrap();
+        store.edit_note(&id, NotePreset::Summary, "").unwrap();
+        assert!(read().is_empty() && !exported.exists());
     }
 
     #[test]

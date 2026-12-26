@@ -2,7 +2,7 @@
 //! open, taking the actions that need the app, so that one process alone
 //! ever changes a meeting.
 
-use super::{MeetingManager, MeetingProgress, TranscriptLine};
+use super::{MeetingManager, MeetingProgress, NotePreset, PolishPreset, TranscriptLine};
 use anyhow::{Context, Result};
 use log::{error, warn};
 use serde::{Deserialize, Serialize};
@@ -45,6 +45,12 @@ pub enum Action {
     },
     Polish {
         id: String,
+        #[serde(default)]
+        preset: PolishPreset,
+    },
+    WriteNote {
+        id: String,
+        preset: NotePreset,
     },
     Unpolish {
         id: String,
@@ -70,7 +76,7 @@ pub struct Reply {
     pub error: Option<String>,
     pub recording: Option<String>,
     pub job: Option<MeetingProgress>,
-    /// Why the last correction by a language model failed.
+    /// Why the last work of a language model failed.
     pub polish_failure: Option<String>,
 }
 
@@ -206,7 +212,8 @@ fn perform(manager: &Arc<MeetingManager>, action: Action) -> Result<(), String> 
             manager.save_lines(&id, apply(lines, &revision, &edits)?)
         }
         Action::Restore { id } => manager.restore_lines(&id),
-        Action::Polish { id } => manager.polish(&id),
+        Action::Polish { id, preset } => manager.polish(&id, preset),
+        Action::WriteNote { id, preset } => manager.write_note(&id, preset),
         Action::Unpolish { id } => manager.unpolish(&id),
     }
 }

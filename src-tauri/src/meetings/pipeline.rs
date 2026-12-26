@@ -44,6 +44,8 @@ pub enum Stage {
     Transcribing,
     /// A language model is correcting the words.
     Polishing,
+    /// A language model is writing a document from them.
+    Writing,
 }
 
 pub struct Plan {

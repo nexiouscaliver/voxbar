@@ -1,9 +1,13 @@
 import React from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { readTasks } from "@/lib/markdownTasks";
 
 interface MarkdownContentProps {
   markdown: string;
+  /** Written by a language model: links and pictures become plain text, and
+   * "- [ ]" items become boxes that report the line they are on. */
+  onTick?: (line: number) => void;
 }
 
 const allowedElements = [
@@ -140,9 +144,53 @@ const components: Components = {
   },
 };
 
+const plainElements = allowedElements.filter(
+  (element) => element !== "a" && element !== "img",
+);
+
 export const MarkdownContent: React.FC<MarkdownContentProps> = ({
   markdown,
+  onTick,
 }) => {
+  if (onTick) {
+    const { shown, tasks } = readTasks(markdown);
+    return (
+      <div className="space-y-3">
+        <ReactMarkdown
+          allowedElements={plainElements}
+          unwrapDisallowed
+          components={{
+            ...components,
+            li: ({ children, node }) => {
+              const line = (node?.position?.start.line ?? 0) - 1;
+              const done = tasks.get(line);
+              if (done === undefined) {
+                return <li className="pl-1 marker:text-text/50">{children}</li>;
+              }
+              return (
+                <li className="-ms-5 list-none">
+                  <label className="flex cursor-pointer items-start gap-2">
+                    <input
+                      type="checkbox"
+                      className="mt-1 accent-logo-primary"
+                      checked={done}
+                      onChange={() => onTick(line)}
+                    />
+                    <span className={done ? "line-through opacity-60" : ""}>
+                      {children}
+                    </span>
+                  </label>
+                </li>
+              );
+            },
+          }}
+          skipHtml
+        >
+          {shown}
+        </ReactMarkdown>
+      </div>
+    );
+  }
   return (
     <div className="space-y-3">
       <ReactMarkdown

@@ -19,6 +19,7 @@ mod listen;
 mod live;
 #[cfg(target_os = "macos")]
 pub mod mcp;
+mod notes;
 mod pill;
 mod pipeline;
 mod polish;
@@ -27,6 +28,7 @@ mod voiceprint;
 mod watch;
 
 use crate::engine_supervisor::{EngineSupervisor, LoadSpec};
+use crate::llm_client::PostProcessFailureClass;
 use crate::managers::model::{
     effective_language, EngineType, ModelInfo, ModelManager, HINGLISH_MODEL_ID,
 };
@@ -35,7 +37,9 @@ use crate::settings::{get_settings, AppSettings, PostProcessProvider};
 use capture::{Capture, CaptureStatus};
 use live::Live;
 use log::{error, info, warn};
+use notes::NotePreset;
 use pipeline::{Cancelled, Job, Plan, Stage};
+use polish::PolishPreset;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::BTreeMap;
@@ -176,6 +180,9 @@ pub struct Meeting {
     /// The language model whose corrections the transcript holds.
     #[serde(default)]
     pub polished_by: Option<String>,
+    /// What it was asked to do.
+    #[serde(default)]
+    pub polished_as: Option<PolishPreset>,
     /// Names the user gave speakers, by speaker key.
     #[serde(default)]
     pub speaker_names: BTreeMap<String, String>,
@@ -190,12 +197,33 @@ pub struct TranscriptLine {
     pub text: String,
 }
 
+/// A document a language model wrote from the transcript.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+pub struct MeetingNote {
+    pub preset: NotePreset,
+    /// Markdown.
+    pub text: String,
+    /// Name of the model that wrote it.
+    pub model: String,
+    /// Unix seconds.
+    pub made_at: i64,
+    /// Fingerprint of the transcript it was written from.
+    pub made_from: String,
+    /// The user changed it.
+    #[serde(default)]
+    pub edited: bool,
+    /// The transcript changed since. Worked out on reading.
+    #[serde(default)]
+    pub outdated: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Type)]
 pub struct MeetingDetail {
     pub meeting: Meeting,
     pub lines: Vec<TranscriptLine>,
     /// The rough live transcript, shown until the real one exists.
     pub live_lines: Vec<TranscriptLine>,
+    pub notes: Vec<MeetingNote>,
     pub markdown: String,
 }
 
@@ -251,10 +279,12 @@ pub struct MeetingLiveEvent {
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 pub struct MeetingPolishFailedEvent {
     pub id: String,
+    /// The document that was not written; none when it was a correction.
+    pub note: Option<NotePreset>,
     pub error: String,
 }
 
-/// The language model that corrects transcripts.
+/// The language model that works on transcripts.
 enum Writer {
     /// An OpenAI-compatible server, the user's or a cloud one.
     Server {
@@ -329,6 +359,12 @@ impl Writer {
         }
     }
 
+    /// The model VoxBar comes with for dictation. It corrects a sentence, but
+    /// of a meeting it makes nonsense that looks like notes.
+    fn is_tiny(&self) -> bool {
+        matches!(self, Self::OnDevice { model, .. } if model == crate::local_llm::LOCAL_LLM_MODEL_ID)
+    }
+
     fn chunk_lines(&self) -> usize {
         match self {
             Self::Server { .. } => polish::CHUNK_LINES,
@@ -336,8 +372,23 @@ impl Writer {
         }
     }
 
+    /// Estimated tokens of a transcript to send for a document: to begin
+    /// with, and at the least.
+    fn reads(&self) -> (u64, u64) {
+        match self {
+            Self::Server { .. } => (15_000, 1_500),
+            // The engine takes no more, less the lines about the meeting.
+            Self::OnDevice { .. } => {
+                let most = crate::local_llm::forecast::INPUT_TOKEN_CAP - 200;
+                (most, most)
+            }
+        }
+    }
+
+    /// `task` tells the on-device engine's checks what to expect.
     fn ask(
         &self,
+        task: Task,
         system: &str,
         message: &str,
         cancelled: &Arc<AtomicBool>,
@@ -367,11 +418,19 @@ impl Writer {
                         Some(&*is_cancelled),
                     )
                     .await
-                    .map(|done| done.content)
                     .map_err(|e| {
                         let class = crate::post_process_runs::failure_class_str(e.class);
-                        warn!("The correction server failed: {class}");
+                        warn!("The language model server failed: {class}");
+                        if e.class == PostProcessFailureClass::ContextLength {
+                            return notes::TooLong.into();
+                        }
                         anyhow::anyhow!("{e}")
+                    })
+                    .and_then(|done| {
+                        if notes::was_cut(message, done.prompt_tokens) {
+                            return Err(notes::TooLong.into());
+                        }
+                        Ok(done.content)
                     }),
                     Self::OnDevice { app, settings, .. } => {
                         crate::actions::post_process_for_meeting(
@@ -379,6 +438,8 @@ impl Writer {
                             settings,
                             message,
                             system,
+                            task.id,
+                            task.language,
                             is_cancelled.clone(),
                         )
                         .await
@@ -404,6 +465,27 @@ impl Writer {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Task {
+    id: &'static str,
+    language: &'static str,
+}
+
+impl Task {
+    const NOTES: Self = Self {
+        id: crate::settings::MEETING_NOTES_TEMPLATE_ID,
+        // Notes of a meeting in Hindi and English are in English.
+        language: "en-Latn",
+    };
+
+    fn correct(preset: PolishPreset) -> Self {
+        Self {
+            id: "meeting",
+            language: preset.language(),
+        }
+    }
+}
+
 /// Scheme, host and port.
 fn origin(url: &str) -> Option<String> {
     let url = reqwest::Url::parse(url.trim()).ok()?;
@@ -416,6 +498,21 @@ fn key_of(settings: &AppSettings, id: &str) -> String {
         .get(id)
         .cloned()
         .unwrap_or_default()
+}
+
+/// What a language model's work on a meeting needs.
+struct Work<'a> {
+    manager: &'a MeetingManager,
+    id: &'a str,
+    settings: &'a AppSettings,
+    writer: &'a Writer,
+    cancelled: &'a Arc<AtomicBool>,
+}
+
+impl Work<'_> {
+    fn ask(&self, task: Task, system: &str, message: &str) -> anyhow::Result<String> {
+        self.writer.ask(task, system, message, self.cancelled)
+    }
 }
 
 struct Recording {
@@ -434,7 +531,7 @@ pub struct MeetingManager {
     app: AppHandle,
     store: Store,
     recording: Mutex<Option<Recording>>,
-    /// Why the last correction by a language model failed.
+    /// Why the last work of a language model failed.
     polish_failure: Mutex<Option<String>>,
     job: Mutex<Option<Running>>,
     /// Holds the quality pass while a meeting is being recorded: the call
@@ -903,6 +1000,7 @@ impl MeetingManager {
                     meeting.whole = whole;
                     meeting.edited = false;
                     meeting.polished_by = None;
+                    meeting.polished_as = None;
                     // Speaker numbers are new on every run.
                     meeting.speaker_names.retain(|key, _| key == SPEAKER_ME);
                     manager
@@ -955,44 +1053,110 @@ impl MeetingManager {
         self.changed();
     }
 
-    /// Have a language model correct the transcript.
-    pub fn polish(self: &Arc<Self>, id: &str) -> Outcome<()> {
+    /// Have a language model work on the transcript's words.
+    pub fn polish(self: &Arc<Self>, id: &str, preset: PolishPreset) -> Outcome<()> {
         let lines = self.store.lines(id)?;
-        let app_settings = get_settings(&self.app);
-        let writer = Writer::new(&self.app, &app_settings)?;
-        let cancelled = self.begin(id, Stage::Polishing)?;
+        self.with_writer(id, Stage::Polishing, None, move |work| {
+            let meeting = work
+                .manager
+                .store
+                .load(work.id)
+                .map_err(anyhow::Error::msg)?;
+            let request = polish::Request {
+                preset,
+                lines: &lines,
+                speaker: &|key| store::speaker_name(&meeting, key),
+                vocabulary: &work.settings.custom_words,
+                instructions: &work.settings.meetings.polish.instructions,
+                chunk_lines: work.writer.chunk_lines(),
+            };
+            let polished = polish::polish(
+                &request,
+                &|system, message| work.ask(Task::correct(preset), system, message),
+                &|done, total| work.manager.progress(Stage::Polishing, done, total),
+            )?;
+            work.manager
+                .store
+                .save_polished(work.id, polished.lines, work.writer.name(), preset)
+                .map_err(anyhow::Error::msg)
+        })
+    }
+
+    /// Have a language model write a document from the transcript.
+    pub fn write_note(self: &Arc<Self>, id: &str, preset: NotePreset) -> Outcome<()> {
+        let transcript = self.store.transcript_text(id)?;
+        if transcript.is_empty() {
+            return Err("nothing-said".into());
+        }
+        let about = self.store.about(id)?;
+        self.with_writer(id, Stage::Writing, Some(preset), move |work| {
+            let (most, least) = work.writer.reads();
+            let request = notes::Request {
+                preset,
+                about: &about,
+                transcript: &transcript,
+                vocabulary: &work.settings.custom_words,
+                instructions: &work.settings.meetings.polish.instructions,
+                most,
+                least,
+            };
+            let text = notes::write(
+                &request,
+                &|system, message| work.ask(Task::NOTES, system, message),
+                &|done, total| work.manager.progress(Stage::Writing, done, total),
+            )?;
+            let note = MeetingNote {
+                preset,
+                text,
+                model: work.writer.name(),
+                made_at: chrono::Utc::now().timestamp(),
+                made_from: store::fingerprint(&transcript),
+                edited: false,
+                outdated: false,
+            };
+            work.manager
+                .store
+                .save_note(work.id, note)
+                .map_err(anyhow::Error::msg)
+        })
+    }
+
+    /// Run a language model's work on a meeting in the background.
+    fn with_writer(
+        self: &Arc<Self>,
+        id: &str,
+        stage: Stage,
+        note: Option<NotePreset>,
+        run: impl FnOnce(&Work) -> anyhow::Result<()> + Send + 'static,
+    ) -> Outcome<()> {
+        let settings = get_settings(&self.app);
+        let writer = Writer::new(&self.app, &settings)?;
+        if note.is_some() && writer.is_tiny() {
+            return Err("notes-tiny".into());
+        }
+        let cancelled = self.begin(id, stage)?;
         *lock(&self.polish_failure) = None;
         let manager = Arc::clone(self);
         let id = id.to_string();
         std::thread::spawn(move || {
-            let run = std::panic::AssertUnwindSafe(|| -> anyhow::Result<()> {
-                let meeting = manager.store.load(&id).map_err(anyhow::Error::msg)?;
-                let request = polish::Request {
-                    lines: &lines,
-                    speaker: &|key| store::speaker_name(&meeting, key),
-                    vocabulary: &app_settings.custom_words,
-                    instructions: &app_settings.meetings.polish.instructions,
-                    chunk_lines: writer.chunk_lines(),
-                };
-                let polished = polish::polish(
-                    &request,
-                    &|system, message| writer.ask(system, message, &cancelled),
-                    &|done, total| manager.progress(Stage::Polishing, done, total),
-                )?;
-                manager
-                    .store
-                    .save_polished(&id, polished.lines, writer.name())
-                    .map_err(anyhow::Error::msg)
-            });
-            let result = std::panic::catch_unwind(run)
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("correcting the transcript crashed")));
+            let work = Work {
+                manager: &manager,
+                id: &id,
+                settings: &settings,
+                writer: &writer,
+                cancelled: &cancelled,
+            };
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&work)))
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("working on the transcript crashed")));
             if let Err(e) = result {
                 if !e.is::<Cancelled>() {
-                    error!("Correcting meeting {id} failed");
-                    *lock(&manager.polish_failure) = Some(format!("{e:#}"));
+                    error!("A language model's work on meeting {id} failed");
+                    let error = format!("{e:#}");
+                    *lock(&manager.polish_failure) = Some(error.clone());
                     let _ = MeetingPolishFailedEvent {
                         id: id.clone(),
-                        error: format!("{e:#}"),
+                        note,
+                        error,
                     }
                     .emit(&manager.app);
                 }
@@ -1003,12 +1167,21 @@ impl MeetingManager {
         Ok(())
     }
 
+    /// Change a document's words; empty deletes it.
+    pub fn edit_note(&self, id: &str, preset: NotePreset, text: &str) -> Outcome<()> {
+        self.not_working_on(id)?;
+        self.store.edit_note(id, preset, text)?;
+        self.changed();
+        Ok(())
+    }
+
     /// Ask the user's own server for a word, to see that it answers.
     pub fn test_polish(&self) -> Outcome<String> {
         let settings = get_settings(&self.app);
         let writer = Writer::new(&self.app, &settings)?;
         writer
             .ask(
+                Task::NOTES,
                 "Answer with one short sentence.",
                 "Say that you are ready.",
                 &Arc::new(AtomicBool::new(false)),
@@ -1206,11 +1379,11 @@ mod polish_key {
 mod polish_live {
     use super::*;
 
-    /// `POLISH_URL`, `POLISH_MODEL` and `POLISH_LINES` (a transcript.json).
-    #[test]
-    #[ignore = "needs a language model server"]
-    fn a_real_server_corrects_a_transcript() {
-        let set = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("set {name}"));
+    fn set(name: &str) -> String {
+        std::env::var(name).unwrap_or_else(|_| panic!("set {name}"))
+    }
+
+    fn server() -> Writer {
         let provider = PostProcessProvider {
             id: "custom".into(),
             label: "Test".into(),
@@ -1220,18 +1393,75 @@ mod polish_live {
             supports_structured_output: false,
             default_timeout_secs: 60,
         };
-        let writer = Writer::Server {
+        Writer::Server {
             provider,
             key: String::new(),
             model: set("POLISH_MODEL"),
             timeout_secs: POLISH_TIMEOUT_SECS,
-        };
+        }
+    }
+
+    /// `POLISH_URL`, `POLISH_MODEL`, and `NOTES_MEETING` (a meeting's folder).
+    #[test]
+    #[ignore = "needs a language model server"]
+    fn a_real_server_writes_every_document() {
+        let writer = server();
+        let folder = PathBuf::from(set("NOTES_MEETING"));
+        let id = folder.file_name().unwrap().to_str().unwrap();
+        let store = Store::new(folder.parent().unwrap().into());
+        let transcript = store.transcript_text(id).unwrap();
+        let about = store.about(id).unwrap();
+        let only = std::env::var("NOTES_ONLY").unwrap_or_default();
+        let (mut most, least) = writer.reads();
+        if let Ok(tokens) = std::env::var("NOTES_TOKENS") {
+            most = tokens.parse().unwrap();
+        }
+        let never = Arc::new(AtomicBool::new(false));
+        for preset in NotePreset::ALL {
+            if !preset.title().contains(&only) {
+                continue;
+            }
+            let started = std::time::Instant::now();
+            let request = notes::Request {
+                preset,
+                about: &about,
+                transcript: &transcript,
+                vocabulary: &[],
+                instructions: "",
+                most,
+                least: least.min(most),
+            };
+            let steps = std::cell::Cell::new(1);
+            let note = notes::write(
+                &request,
+                &|s, m| writer.ask(Task::NOTES, s, m, &never),
+                &|_, total| steps.set(total),
+            );
+            println!(
+                "=== {} ({:.0?}, {} steps)\n{}\n",
+                preset.title(),
+                started.elapsed(),
+                steps.get(),
+                note.unwrap_or_else(|e| format!("FAILED: {e:#}"))
+            );
+        }
+    }
+
+    /// `POLISH_URL`, `POLISH_MODEL` and `POLISH_LINES` (a transcript.json).
+    #[test]
+    #[ignore = "needs a language model server"]
+    fn a_real_server_corrects_a_transcript() {
+        let writer = server();
         let lines: Vec<TranscriptLine> =
             serde_json::from_slice(&std::fs::read(set("POLISH_LINES")).unwrap()).unwrap();
         let words: Vec<String> = std::env::var("POLISH_WORDS")
             .map(|w| w.split(',').map(str::to_string).collect())
             .unwrap_or_default();
+        let preset = std::env::var("POLISH_AS")
+            .map(|p| serde_json::from_value(p.into()).unwrap())
+            .unwrap_or_default();
         let request = polish::Request {
+            preset,
             lines: &lines,
             speaker: &|key| key.to_string(),
             vocabulary: &words,
@@ -1240,8 +1470,12 @@ mod polish_live {
         };
         let started = std::time::Instant::now();
         let never = Arc::new(AtomicBool::new(false));
-        let polished =
-            polish::polish(&request, &|s, m| writer.ask(s, m, &never), &|_, _| {}).unwrap();
+        let polished = polish::polish(
+            &request,
+            &|s, m| writer.ask(Task::correct(preset), s, m, &never),
+            &|_, _| {},
+        )
+        .unwrap();
         for (old, new) in lines.iter().zip(&polished.lines) {
             if old.text != new.text {
                 println!("- {}\n+ {}", old.text, new.text);

@@ -361,6 +361,14 @@ struct ChatCompletionRequest {
 #[derive(Debug, Deserialize)]
 struct ChatCompletionResponse {
     choices: Vec<ChatChoice>,
+    #[serde(default)]
+    usage: Option<ChatUsage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ChatUsage {
+    #[serde(default)]
+    prompt_tokens: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -572,6 +580,8 @@ fn report_reqwest_error(context: &str, error: &reqwest::Error) -> String {
 pub struct PostProcessCompletion {
     pub content: Option<String>,
     pub transport_retries: u32,
+    /// Tokens of the prompt the endpoint says it read; 0 when it does not.
+    pub prompt_tokens: u64,
 }
 
 /// Send a chat completion request to an OpenAI-compatible API with the
@@ -617,10 +627,11 @@ pub async fn send_chat_completion_with_schema(
         )
         .await
         {
-            Ok(content) => {
+            Ok((content, prompt_tokens)) => {
                 return Ok(PostProcessCompletion {
                     content,
                     transport_retries: retries,
+                    prompt_tokens,
                 })
             }
             Err(error) => {
@@ -674,7 +685,7 @@ async fn send_chat_completion_once(
     json_schema: Option<Value>,
     disable_reasoning: bool,
     timeout_secs: u64,
-) -> Result<Option<String>, PostProcessError> {
+) -> Result<(Option<String>, u64), PostProcessError> {
     let base_url = provider.base_url.trim_end_matches('/');
     let url = format!("{}/chat/completions", base_url);
 
@@ -795,10 +806,13 @@ async fn send_chat_completion_once(
         )
     })?;
 
-    Ok(completion
+    let prompt_tokens = completion.usage.and_then(|usage| usage.prompt_tokens);
+    let content = completion
         .choices
-        .first()
-        .and_then(|choice| choice.message.content.clone()))
+        .into_iter()
+        .next()
+        .and_then(|choice| choice.message.content);
+    Ok((content, prompt_tokens.unwrap_or(0)))
 }
 
 /// Resolve the model-list path for a provider: its declared

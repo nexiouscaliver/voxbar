@@ -1624,10 +1624,10 @@
       "againConfirm": "This replaces the transcript, including your changes to it. The recording is not affected.",
       "againTitle": "Transcribe again",
       "idLabel": "ID {{id}}",
-      "polish": "Correct with AI",
-      "unpolish": "Take back AI corrections",
-      "polishedBy": "Corrected by {{model}}",
-      "polishFailed": "The transcript was not corrected: {{error}}"
+      "unpolish": "Take back the AI changes",
+      "polishedBy": "{{preset}} by {{model}}",
+      "polishFailed": "The transcript was not corrected: {{error}}",
+      "transcript": "Transcript"
     },
     "speaker": {
       "me": "Me",
@@ -1639,7 +1639,8 @@
       "speakers": "Working out who is speaking…",
       "transcribing": "Transcribing: {{percent}}%",
       "paused": "Paused while recording",
-      "polishing": "Correcting the words… {{percent}}%"
+      "polishing": "Correcting the words… {{percent}}%",
+      "writing": "Writing… {{percent}}%"
     },
     "errors": {
       "low-disk": "Less than 1 GB of disk space is free. Free some space before recording.",
@@ -1649,9 +1650,12 @@
       "busy": "Another meeting is being transcribed.",
       "recording": "Stop the current recording first.",
       "not-transcribed": "Transcribe the meeting first.",
-      "polish-server": "Enter the server URL and model name under AI corrections first.",
-      "polish-engine": "Choose an engine and a model on the Post Process page first, or use your own model under AI corrections.",
-      "polish-weak": "The model could not do it in the form it was asked for. Choose a larger one on the Post Process page, or use your own model under AI corrections."
+      "polish-server": "Enter the server URL and model name under AI model first.",
+      "polish-engine": "Choose an engine and a model on the Post Process page first, or use your own model under AI model.",
+      "polish-weak": "The model could not do it in the form it was asked for. Choose a larger one on the Post Process page, or use your own model under AI model.",
+      "notes-too-long": "The model cannot read enough of the meeting at once. Give it a larger context, or choose another model.",
+      "nothing-said": "Nobody speaks in this transcript.",
+      "notes-tiny": "The small model that comes with VoxBar cannot write notes about a meeting. Choose a larger one on the Post Process page, or use your own model under AI model."
     },
     "pill": {
       "open": "Meeting recording, {{time}}. Show controls",
@@ -1687,9 +1691,9 @@
       "text": "What was said"
     },
     "polish": {
-      "title": "AI corrections",
-      "engine": "Corrected by",
-      "engineDescription": "A language model fixes misheard words, names and punctuation when you click Correct with AI. Speakers and times never change, and you can take the corrections back.",
+      "title": "AI model",
+      "engine": "Work done by",
+      "engineDescription": "The language model that writes notes from a transcript and corrects it, when you ask for it on a meeting's page.",
       "enginePage": "The Post Process engine",
       "enginePageDescription": "Whatever is selected on the Post Process page",
       "engineOwn": "My own model",
@@ -1710,13 +1714,87 @@
     },
     "agents": {
       "title": "AI agents",
-      "about": "Let an AI agent such as Claude read your meetings, so you do not have to paste transcripts. It can list and search meetings, read transcripts, listen to parts of the recording, transcribe again, and edit. The agent, and the company that runs it, sees what it reads.",
+      "about": "Let an AI agent such as Claude read your meetings, so you do not have to paste transcripts. It can list and search meetings, read transcripts, listen to parts of the recording, transcribe again, edit, and read or make notes. The agent, and the company that runs it, sees what it reads.",
       "claudeCode": "Claude Code",
       "claudeCodeDescription": "Run this once in a terminal.",
       "other": "Other agents",
       "otherDescription": "Add this to the MCP settings of Claude Desktop, Cursor and others.",
       "copy": "Copy",
       "copied": "Copied"
+    },
+    "presets": {
+      "summary": {
+        "name": "Summary",
+        "about": "What it was about and what mattered most"
+      },
+      "key_notes": {
+        "name": "Key notes",
+        "about": "Facts, figures and opinions, by topic"
+      },
+      "to_do": {
+        "name": "To-do list",
+        "about": "Who does what, with boxes to tick"
+      },
+      "decisions": {
+        "name": "Decisions",
+        "about": "What was decided, why, and what was not"
+      },
+      "minutes": {
+        "name": "Minutes",
+        "about": "Formal notes with topics and action items"
+      },
+      "open_questions": {
+        "name": "Open questions",
+        "about": "What nobody answered yet"
+      },
+      "chapters": {
+        "name": "Chapters",
+        "about": "The topics in order, with times"
+      },
+      "study_notes": {
+        "name": "Study notes",
+        "about": "What was explained, in plain words"
+      },
+      "requirements": {
+        "name": "Requirements",
+        "about": "What was asked for, ready to build and check"
+      },
+      "follow_up_email": {
+        "name": "Follow-up email",
+        "about": "Thanks, what was agreed, and next steps"
+      },
+      "chat_update": {
+        "name": "Chat update",
+        "about": "A few lines for Slack, Teams or WhatsApp"
+      },
+      "fix": {
+        "name": "Fix mistakes",
+        "about": "Misheard words, names and punctuation"
+      },
+      "tidy": {
+        "name": "Tidy up",
+        "about": "Also removes fillers and false starts"
+      },
+      "english": {
+        "name": "In English",
+        "about": "Also translates Hindi and other languages"
+      }
+    },
+    "notes": {
+      "title": "Make from this meeting",
+      "changeTitle": "Change the transcript",
+      "hint": "Written by the language model set under AI model on the Meetings page. It can get things wrong, so check names, dates and numbers.",
+      "written": "Written",
+      "by": "Written by {{model}}, {{date}}",
+      "copy": "Copy",
+      "edit": "Edit",
+      "save": "Save",
+      "again": "Write again",
+      "againConfirm": "This replaces the note, including your changes to it.",
+      "delete": "Delete",
+      "deleteConfirm": "Delete this note? The transcript is not affected.",
+      "outdated": "The transcript or a name changed after this was written. Write it again to include the changes.",
+      "failed": "It was not written: {{error}}"
     }
   }
 }

@@ -1077,9 +1077,9 @@ pub(crate) fn is_no_op_output(transcript: &str, extracted: &str) -> bool {
 /// 1. non-empty (an empty extraction never pastes),
 /// 2. the CJK-aware length guards (collapse via forecast::
 ///    fails_fidelity_guard, expansion via fails_expansion_guard) - the
-///    collapse half is SKIPPED for the Prompt Enhancer template, whose
-///    restructuring job legitimately condenses a rambling dictation below
-///    the cleanup templates' 40% floor,
+///    collapse half is SKIPPED for the Prompt Enhancer template and for
+///    meeting notes, whose job legitimately condenses the text below the
+///    cleanup templates' 40% floor,
 /// 3. language sanity (the dominant script must match unless the
 /// template's language tag sanctions the change),
 /// 4. digit-script consistency (the output may not rewrite number glyphs
@@ -1120,7 +1120,11 @@ pub(crate) fn validate_post_process_output(
     if extracted.trim().is_empty() {
         return Err(engine_invalid("the model output was empty"));
     }
-    if template_id != Some(crate::settings::PROMPT_ENHANCER_TEMPLATE_ID)
+    let may_condense = [
+        crate::settings::PROMPT_ENHANCER_TEMPLATE_ID,
+        crate::settings::MEETING_NOTES_TEMPLATE_ID,
+    ];
+    if !template_id.is_some_and(|id| may_condense.contains(&id))
         && crate::local_llm::forecast::fails_fidelity_guard(transcript, &extracted)
     {
         return Err(validation_failure(

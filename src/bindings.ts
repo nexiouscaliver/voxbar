@@ -1659,9 +1659,9 @@ async hideMeetingPill(hide: boolean) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async polishMeeting(id: string) : Promise<Result<null, string>> {
+async polishMeeting(id: string, preset: PolishPreset) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("polish_meeting", { id }) };
+    return { status: "ok", data: await TAURI_INVOKE("polish_meeting", { id, preset }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1681,6 +1681,28 @@ async getMcpProgram() : Promise<Result<string, string>> {
 async unpolishMeeting(id: string) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("unpolish_meeting", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Write a document from the transcript, in place of the last of its kind.
+ */
+async writeMeetingNote(id: string, preset: NotePreset) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("write_meeting_note", { id, preset }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Change a document's words. Empty text deletes it.
+ */
+async editMeetingNote(id: string, preset: NotePreset, text: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("edit_meeting_note", { id, preset, text }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -2548,6 +2570,10 @@ edited?: boolean;
  */
 polished_by?: string | null; 
 /**
+ * What it was asked to do.
+ */
+polished_as?: PolishPreset | null; 
+/**
  * Names the user gave speakers, by speaker key.
  */
 speaker_names?: Partial<{ [key in string]: string }> }
@@ -2555,10 +2581,42 @@ export type MeetingDetail = { meeting: Meeting; lines: TranscriptLine[];
 /**
  * The rough live transcript, shown until the real one exists.
  */
-live_lines: TranscriptLine[]; markdown: string }
+live_lines: TranscriptLine[]; notes: MeetingNote[]; markdown: string }
 export type MeetingLevelEvent = { elapsed_ms: number; mic_level: number; system_level: number; mic_heard: boolean; system_heard: boolean; mic_name: string | null; mic_error: string | null; system_error: string | null; write_error: string | null; live_error: string | null }
 export type MeetingLiveEvent = { lines: TranscriptLine[] }
-export type MeetingPolishFailedEvent = { id: string; error: string }
+/**
+ * A document a language model wrote from the transcript.
+ */
+export type MeetingNote = { preset: NotePreset; 
+/**
+ * Markdown.
+ */
+text: string; 
+/**
+ * Name of the model that wrote it.
+ */
+model: string; 
+/**
+ * Unix seconds.
+ */
+made_at: number; 
+/**
+ * Fingerprint of the transcript it was written from.
+ */
+made_from: string; 
+/**
+ * The user changed it.
+ */
+edited?: boolean; 
+/**
+ * The transcript changed since. Worked out on reading.
+ */
+outdated?: boolean }
+export type MeetingPolishFailedEvent = { id: string; 
+/**
+ * The document that was not written; none when it was a correction.
+ */
+note: NotePreset | null; error: string }
 export type MeetingProgress = { id: string; stage: Stage; done: number; total: number }
 export type MeetingSettings = { 
 /**
@@ -2649,6 +2707,7 @@ export type ModelUnloadTimeout = "never" | "immediately" | "min_2" | "min_5" | "
  * string wire format, so stored settings are unaffected.
  */
 { custom: { seconds: number } }
+export type NotePreset = "summary" | "key_notes" | "to_do" | "decisions" | "minutes" | "open_questions" | "chapters" | "study_notes" | "requirements" | "follow_up_email" | "chat_update"
 /**
  * The authorization states callers act on. `Granted` folds Apple's
  * Authorized/Provisional/Ephemeral together: all three deliver.
@@ -2734,6 +2793,22 @@ export type PillPosition = "off" | "top" | "bottom"
  * The middle of the closed pill, on the desktop.
  */
 export type PillSpot = { x: number; y: number }
+/**
+ * What to do to the lines. All keep the lines, speakers and times.
+ */
+export type PolishPreset = 
+/**
+ * Only what was misheard.
+ */
+"fix" | 
+/**
+ * Also what makes speech hard to read.
+ */
+"tidy" | 
+/**
+ * Also into English.
+ */
+"english"
 export type PolishSettings = { 
 /**
  * Use the server below instead of the Post Process page's engine.
@@ -2973,7 +3048,11 @@ export type Stage = "listening" | "speakers" | "transcribing" |
 /**
  * A language model is correcting the words.
  */
-"polishing"
+"polishing" | 
+/**
+ * A language model is writing a document from them.
+ */
+"writing"
 /**
  * Phase of the streaming overlay card, emitted to drive its UI state.
  */
