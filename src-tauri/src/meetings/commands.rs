@@ -173,3 +173,33 @@ pub async fn get_meeting_clip(
     })
     .await
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn polish_meeting(meetings: Meetings<'_>, id: String) -> Result<(), String> {
+    blocking(meetings, move |m| m.polish(&id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn unpolish_meeting(meetings: Meetings<'_>, id: String) -> Result<(), String> {
+    blocking(meetings, move |m| m.unpolish(&id)).await
+}
+
+/// Returns what the model answered.
+#[tauri::command]
+#[specta::specta]
+pub async fn test_meeting_polish(meetings: Meetings<'_>) -> Result<String, String> {
+    blocking(meetings, |m| m.test_polish()).await
+}
+
+/// An empty key removes the saved one. Keys are never sent back to the page.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_meeting_polish_key(meetings: Meetings<'_>, key: String) -> Result<(), String> {
+    blocking(meetings, move |m| {
+        m.set_polish_key(&key);
+        Ok(())
+    })
+    .await
+}

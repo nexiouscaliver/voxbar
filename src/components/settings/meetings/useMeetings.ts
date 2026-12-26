@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { TFunction } from "i18next";
+import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
   commands,
@@ -29,6 +30,7 @@ export const run = async <T>(
 };
 
 export const useMeetings = () => {
+  const { t } = useTranslation();
   const [state, setState] = useState<MeetingState | null>(null);
   const [meetings, setMeetings] = useState<Meeting[]>([]);
   const [level, setLevel] = useState<MeetingLevelEvent | null>(null);
@@ -56,10 +58,19 @@ export const useMeetings = () => {
         setLiveLines(event.payload.lines),
       ),
     ];
+    listeners.push(
+      events.meetingPolishFailedEvent.listen((event) =>
+        toast.error(
+          t("meetings.detail.polishFailed", {
+            error: meetingError(t, event.payload.error),
+          }),
+        ),
+      ),
+    );
     return () => {
       listeners.forEach((listener) => void listener.then((stop) => stop()));
     };
-  }, [refresh]);
+  }, [refresh, t]);
 
   return { state, meetings, level, liveLines };
 };

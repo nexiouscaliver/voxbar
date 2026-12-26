@@ -40,7 +40,12 @@ pub fn get_app_dir_path(app: AppHandle) -> Result<String, String> {
 #[tauri::command]
 #[specta::specta]
 pub fn get_app_settings(app: AppHandle) -> Result<AppSettings, String> {
-    Ok(get_settings(&app))
+    let mut settings = get_settings(&app);
+    // The Meetings page is only told whether this key exists.
+    settings
+        .post_process_api_keys
+        .remove(crate::meetings::POLISH_KEY);
+    Ok(settings)
 }
 
 #[tauri::command]
