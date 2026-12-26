@@ -7,6 +7,7 @@ import {
   FlaskConical,
   History,
   Info,
+  Users,
   Sparkles,
   Cpu,
   Terminal,
@@ -20,6 +21,7 @@ import {
   CommandsSettings,
   AdvancedSettings,
   HistorySettings,
+  MeetingsSettings,
   DebugSettings,
   AboutSettings,
   PostProcessingSettings,
@@ -63,6 +65,12 @@ export const SECTIONS_CONFIG = {
     labelKey: "sidebar.history",
     icon: History,
     component: HistorySettings,
+    enabled: () => true,
+  },
+  meetings: {
+    labelKey: "sidebar.meetings",
+    icon: Users,
+    component: MeetingsSettings,
     enabled: () => true,
   },
   // v1.6.0 W1-L4: the OS-notification toggles plus the in-app notification

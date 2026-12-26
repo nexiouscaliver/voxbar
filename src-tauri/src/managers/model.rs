@@ -362,6 +362,10 @@ pub fn effective_language(
     recognition_language(&supported_languages[0]).to_string()
 }
 
+/// The model for mixed Hindi and English speech. The Meetings page picks it
+/// with the Hinglish language, so the id must match MeetingOptions.tsx.
+pub const HINGLISH_MODEL_ID: &str = "hinglish-apex";
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct DownloadProgress {
     pub model_id: String,
@@ -831,6 +835,45 @@ impl ModelManager {
                 is_custom: false,
                 supports_streaming: false,
                 supports_language_detection: true,
+            },
+        );
+
+        // Hindi and English in one conversation, written the way people type
+        // it: "kal ka meeting postpone kar do". No catalog model does this;
+        // they write Hindi script and often respell the English in it. A
+        // community conversion of Oriserve/Whisper-Hindi2Hinglish-Apex
+        // (Apache-2.0), pinned by revision and hash.
+        available_models.insert(
+            HINGLISH_MODEL_ID.to_string(),
+            ModelInfo {
+                id: HINGLISH_MODEL_ID.to_string(),
+                name: "Hinglish Apex".to_string(),
+                description: "Hindi and English mixed together, written in Hinglish.".to_string(),
+                filename: "ggml-apex-hinglish-q8_0.bin".to_string(),
+                source: ModelSource::Url {
+                    url: "https://huggingface.co/Marquestra/Whisper-Hindi2Hinglish-Apex-GGML/resolve/d1de3ff618856e5675c47d3158ca820506fb4d9e/ggml-apex-hinglish-q8_0.bin".to_string(),
+                    sha256: Some(
+                        "bef6d9d571e9e7bd3cd2ebba8b2d5c9cc4731e210d6750ae6a9c621a87e60d4c"
+                            .to_string(),
+                    ),
+                },
+                size_mb: 834,
+                is_downloaded: false,
+                is_downloading: false,
+                partial_size: 0,
+                is_directory: false,
+                engine_type: EngineType::TranscribeCpp,
+                accuracy_score: 0.86,
+                speed_score: 0.40,
+                supports_translation: false,
+                is_recommended: false,
+                // Trained to hear both languages under the English tag. Asked
+                // for "hi" it breaks down, so English is all it may offer.
+                supported_languages: vec!["en".to_string()],
+                supports_language_selection: false,
+                is_custom: false,
+                supports_streaming: false,
+                supports_language_detection: false,
             },
         );
 

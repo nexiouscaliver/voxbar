@@ -652,6 +652,8 @@ pub struct AppSettings {
     #[serde(default = "default_custom_words")]
     pub custom_words: Vec<String>,
     #[serde(default)]
+    pub meetings: crate::meetings::MeetingSettings,
+    #[serde(default)]
     pub model_unload_timeout: ModelUnloadTimeout,
     #[serde(default = "default_memory_pressure_guard")]
     pub memory_pressure_guard: bool,
@@ -1979,6 +1981,7 @@ pub fn get_default_settings() -> AppSettings {
         debug_mode: false,
         log_level: default_log_level(),
         custom_words: default_custom_words(),
+        meetings: Default::default(),
         model_unload_timeout: ModelUnloadTimeout::default(),
         memory_pressure_guard: default_memory_pressure_guard(),
         memory_gate_headroom_mb: default_memory_gate_headroom_mb(),

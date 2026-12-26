@@ -1,6 +1,7 @@
 fn main() {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     build_apple_intelligence_bridge();
+    build_meeting_capture_bridge();
 
     generate_tray_translations();
 
@@ -641,6 +642,63 @@ fn build_apple_intelligence_bridge() {
     }
 
     println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
+}
+
+/// Compile the meeting capture bridge (Core Audio taps). Separate from the
+/// Apple Intelligence one: it needs no macros or full Xcode, and both build
+/// variants of that bridge link it the same way.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn build_meeting_capture_bridge() {
+    use std::env;
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    const SWIFT_FILE: &str = "swift/meeting_capture.swift";
+    const BRIDGE_HEADER: &str = "swift/meeting_capture_bridge.h";
+    println!("cargo:rerun-if-changed={SWIFT_FILE}");
+    println!("cargo:rerun-if-changed={BRIDGE_HEADER}");
+
+    let xcrun = |args: &[&str]| -> String {
+        let output = Command::new("xcrun")
+            .args(args)
+            .output()
+            .expect("Failed to run xcrun");
+        String::from_utf8(output.stdout)
+            .expect("xcrun output is not valid UTF-8")
+            .trim()
+            .to_string()
+    };
+    // The same overrides the Apple Intelligence bridge honors.
+    let sdk =
+        env::var("SDKROOT").unwrap_or_else(|_| xcrun(&["--sdk", "macosx", "--show-sdk-path"]));
+    let swiftc = env::var("SWIFTC").unwrap_or_else(|_| xcrun(&["--find", "swiftc"]));
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR not set"));
+    let object = out_dir.join("meeting_capture.o");
+    let library = out_dir.join("libmeeting_capture.a");
+
+    let status = Command::new(&swiftc)
+        .args(["-parse-as-library", "-target", "arm64-apple-macosx11.0"])
+        .args(["-sdk", &sdk, "-O", "-import-objc-header", BRIDGE_HEADER])
+        .args(["-c", SWIFT_FILE, "-o"])
+        .arg(&object)
+        .status()
+        .expect("Failed to invoke swiftc for the meeting capture bridge");
+    assert!(status.success(), "swiftc failed to compile {SWIFT_FILE}");
+
+    let status = Command::new("libtool")
+        .args(["-static", "-o"])
+        .args([&library, &object])
+        .status()
+        .expect("Failed to run libtool for the meeting capture bridge");
+    assert!(
+        status.success(),
+        "libtool failed for the meeting capture bridge"
+    );
+
+    println!("cargo:rustc-link-search=native={}", out_dir.display());
+    println!("cargo:rustc-link-lib=static=meeting_capture");
+    println!("cargo:rustc-link-lib=framework=CoreAudio");
+    println!("cargo:rustc-link-lib=framework=AudioToolbox");
 }
 
 /// Returns true when the active developer directory is the standalone Command
