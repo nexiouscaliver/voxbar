@@ -125,12 +125,24 @@ pub async fn set_meeting_settings(
 /// Open or close the pill's card.
 #[tauri::command]
 #[specta::specta]
-pub async fn open_meeting_pill(
-    app: AppHandle,
-    meetings: Meetings<'_>,
-    open: bool,
-) -> Result<(), String> {
-    super::pill::resize(&app, open, meetings.settings().pill);
+pub async fn open_meeting_pill(app: AppHandle, open: bool) -> Result<(), String> {
+    super::pill::resize(&app, open);
+    Ok(())
+}
+
+/// The pointer drags the pill, having taken hold of it at this point.
+#[tauri::command]
+#[specta::specta]
+pub async fn drag_meeting_pill(meetings: Meetings<'_>, x: f64, y: f64) -> Result<(), String> {
+    meetings.drag_pill((x, y));
+    Ok(())
+}
+
+/// Hide the pill for this recording, or bring it back.
+#[tauri::command]
+#[specta::specta]
+pub async fn hide_meeting_pill(meetings: Meetings<'_>, hide: bool) -> Result<(), String> {
+    meetings.set_pill_away(hide);
     Ok(())
 }
 

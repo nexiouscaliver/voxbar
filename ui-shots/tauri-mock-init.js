@@ -766,6 +766,8 @@
         live_enabled: false,
         live_model: PARAKEET_ID,
         pill: "bottom",
+        pill_spot: null,
+        pill_hides_when_shared: true,
         reminders: true,
         polish: {
           own_server: true,
@@ -777,6 +779,7 @@
       speaker_model: null,
       english_model: null,
       polish_key: true,
+      pill_away: false,
     }),
     list_meetings: () => [clone(state.meeting)],
     get_meeting: () => ({

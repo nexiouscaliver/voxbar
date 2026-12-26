@@ -72,6 +72,10 @@ pub struct MeetingSettings {
     pub live_model: String,
     /// Where the on-screen pill sits while recording.
     pub pill: PillPosition,
+    /// Where the user dragged it, instead.
+    pub pill_spot: Option<PillSpot>,
+    /// Take it off the screen while the screen is shared or recorded.
+    pub pill_hides_when_shared: bool,
     /// Remind the user of a recording that seems forgotten.
     pub reminders: bool,
     /// What corrects a transcript when the user asks for it.
@@ -103,6 +107,13 @@ pub enum PillPosition {
     Bottom,
 }
 
+/// The middle of the closed pill, on the desktop.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Type)]
+pub struct PillSpot {
+    pub x: f64,
+    pub y: f64,
+}
+
 impl Default for MeetingSettings {
     fn default() -> Self {
         Self {
@@ -112,6 +123,8 @@ impl Default for MeetingSettings {
             live_enabled: false,
             live_model: String::new(),
             pill: PillPosition::Bottom,
+            pill_spot: None,
+            pill_hides_when_shared: true,
             reminders: true,
             polish: PolishSettings::default(),
         }
@@ -208,6 +221,8 @@ pub struct MeetingState {
     pub english_model: Option<String>,
     /// A key for the user's own correction server is saved.
     pub polish_key: bool,
+    /// The user hid the pill for this recording.
+    pub pill_away: bool,
 }
 
 /// Something in [`MeetingState`] or the meeting list changed.
@@ -485,6 +500,19 @@ pub fn tray_state(app: &AppHandle) -> Option<bool> {
 }
 
 /// The tray's Start/Stop item.
+/// Whether the tray offers to hide the pill (`true`) or to show it; `None`
+/// when there is no pill to speak of.
+pub fn tray_pill(app: &AppHandle) -> Option<bool> {
+    let on = get_settings(app).meetings.pill != PillPosition::Off;
+    (on && tray_state(app) == Some(true)).then(|| !pill::is_away())
+}
+
+pub fn toggle_pill(app: &AppHandle) {
+    if let Some(manager) = app.try_state::<Arc<MeetingManager>>() {
+        manager.set_pill_away(!pill::is_away());
+    }
+}
+
 pub fn toggle(app: &AppHandle) {
     let Some(manager) = app.try_state::<Arc<MeetingManager>>() else {
         return;
@@ -593,20 +621,29 @@ impl MeetingManager {
 
     pub fn save_settings(&self, meetings: MeetingSettings) {
         let mut settings = get_settings(&self.app);
-        let position = meetings.pill;
         // A key goes to the server it was typed for and nowhere else.
         if origin(&meetings.polish.base_url) != origin(&settings.meetings.polish.base_url) {
             settings.post_process_api_keys.remove(POLISH_KEY);
         }
         settings.meetings = meetings;
         crate::settings::write_settings(&self.app, settings);
-        if self.is_recording() {
-            match position {
-                PillPosition::Off => pill::hide(&self.app),
-                _ => pill::show(&self.app, position),
-            }
-        }
+        pill::refresh(&self.app);
         self.changed();
+    }
+
+    /// Hide the pill for this recording, or bring it back.
+    pub fn set_pill_away(&self, away: bool) {
+        pill::set_away(&self.app, away);
+        self.changed();
+    }
+
+    pub fn drag_pill(self: &Arc<Self>, grabbed: (f64, f64)) {
+        let manager = Arc::clone(self);
+        pill::drag(&self.app, grabbed, move |spot| {
+            let mut settings = manager.settings();
+            settings.pill_spot = Some(spot);
+            manager.save_settings(settings);
+        });
     }
 
     pub fn state(&self) -> MeetingState {
@@ -631,6 +668,7 @@ impl MeetingManager {
                 .post_process_api_keys
                 .get(POLISH_KEY)
                 .is_some_and(|key| !key.is_empty()),
+            pill_away: pill::is_away(),
         }
     }
 
@@ -672,6 +710,7 @@ impl MeetingManager {
         let watch = Mutex::new(Watch::default());
         let on_status = move |status: &CaptureStatus| {
             let _ = level_event(status, lock(&live_error).clone()).emit(&app);
+            pill::tick(&app);
             let forgotten =
                 lock(&watch).tick(status.elapsed_ms, status.mic_level, status.system_level);
             if let Some(reminder) = forgotten {
@@ -685,6 +724,7 @@ impl MeetingManager {
             }
         };
         let microphone = get_settings(&self.app).selected_microphone;
+        let watched = pill::screen_watched();
         let capture = Capture::start(&folder, microphone.as_deref(), live_audio, on_status);
         let capture = match capture {
             Ok(capture) => capture,
@@ -706,10 +746,8 @@ impl MeetingManager {
         });
         drop(recording);
         self.changed();
-        let position = self.settings().pill;
-        if position != PillPosition::Off {
-            pill::show(&self.app, position);
-        }
+        pill::started(&self.app, watched);
+        crate::tray::pin_for_meeting(&self.app, true);
         // Ask now, not hours later when the reminder is due.
         #[cfg(target_os = "macos")]
         if self.settings().reminders {
@@ -759,7 +797,8 @@ impl MeetingManager {
             std::thread::spawn(move || live.stop());
         }
         self.paused.store(false, Ordering::SeqCst);
-        pill::hide(&self.app);
+        pill::stopped(&self.app);
+        crate::tray::pin_for_meeting(&self.app, false);
         #[cfg(target_os = "macos")]
         crate::notify::withdraw(REMINDER);
         let id = meeting.id.clone();

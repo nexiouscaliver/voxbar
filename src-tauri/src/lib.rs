@@ -370,6 +370,7 @@ fn initialize_core_logic(app_handle: &AppHandle) {
                 }
             }
             "meeting_toggle" => meetings::toggle(app),
+            "meeting_pill_toggle" => meetings::toggle_pill(app),
             "copy_last_transcript" => {
                 tray::copy_last_transcript(app);
             }
@@ -1517,6 +1518,8 @@ fn build_specta_builder() -> Builder<tauri::Wry> {
             meetings::commands::open_meeting_folder,
             meetings::commands::set_meeting_settings,
             meetings::commands::open_meeting_pill,
+            meetings::commands::drag_meeting_pill,
+            meetings::commands::hide_meeting_pill,
             meetings::commands::polish_meeting,
             meetings::commands::get_mcp_program,
             meetings::commands::unpolish_meeting,

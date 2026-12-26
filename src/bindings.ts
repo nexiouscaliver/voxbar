@@ -1637,6 +1637,28 @@ async openMeetingPill(open: boolean) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * The pointer drags the pill, having taken hold of it at this point.
+ */
+async dragMeetingPill(x: number, y: number) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("drag_meeting_pill", { x, y }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Hide the pill for this recording, or bring it back.
+ */
+async hideMeetingPill(hide: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("hide_meeting_pill", { hide }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async polishMeeting(id: string) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("polish_meeting", { id }) };
@@ -2556,6 +2578,14 @@ live_model: string;
  */
 pill: PillPosition; 
 /**
+ * Where the user dragged it, instead.
+ */
+pill_spot: PillSpot | null; 
+/**
+ * Take it off the screen while the screen is shared or recorded.
+ */
+pill_hides_when_shared: boolean; 
+/**
  * Remind the user of a recording that seems forgotten.
  */
 reminders: boolean; 
@@ -2575,7 +2605,11 @@ english_model: string | null;
 /**
  * A key for the user's own correction server is saved.
  */
-polish_key: boolean }
+polish_key: boolean; 
+/**
+ * The user hid the pill for this recording.
+ */
+pill_away: boolean }
 export type MeetingStatus = "recording" | "recorded" | "transcribed"
 /**
  * Something in [`MeetingState`] or the meeting list changed.
@@ -2696,6 +2730,10 @@ export type PaginatedHistory = { entries: HistoryEntry[]; has_more: boolean }
 export type PasteMethod = "ctrl_v" | "direct" | "none" | "shift_insert" | "ctrl_shift_v" | "external_script"
 export type PermissionAccess = "allowed" | "denied" | "unknown"
 export type PillPosition = "off" | "top" | "bottom"
+/**
+ * The middle of the closed pill, on the desktop.
+ */
+export type PillSpot = { x: number; y: number }
 export type PolishSettings = { 
 /**
  * Use the server below instead of the Post Process page's engine.
