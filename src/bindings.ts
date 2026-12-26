@@ -1626,6 +1626,28 @@ async setMeetingSettings(settings: MeetingSettings) : Promise<Result<null, strin
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Open or close the pill's card.
+ */
+async openMeetingPill(open: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("open_meeting_pill", { open }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Bring VoxBar forward on the Meetings page.
+ */
+async showMeetingsPage() : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("show_meetings_page") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async getHistoryEntries(cursor: number | null, limit: number | null) : Promise<Result<PaginatedHistory, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_history_entries", { cursor, limit }) };
@@ -1759,10 +1781,8 @@ async requestNotificationPermission() : Promise<NotificationPermissionState> {
  * 
  * Fleet pass 2: the send is gated on the REAL macOS authorization state
  * (notification_permission), because the tauri plugin's desktop build
- * stubs every permission query as granted and mac-notification-sys
- * resolves a disabled-in-System-Settings send as a plain no-response -
- * the old path posted into a void with no log, no error, and no state
- * anywhere. Denied and Unknown are LOUD here (an actionable warn plus an
+ * stubs every permission query as granted, so the old path posted into a
+ * void with no log, no error, and no state anywhere. Denied and Unknown are LOUD here (an actionable warn plus an
  * Err the frontend logs); NotDetermined resolves with the system prompt
  * first, which is what makes the app's asks-once claim true.
  */
@@ -2443,7 +2463,15 @@ language: string; separate_speakers: boolean; live_enabled: boolean;
 /**
  * Small model for the live view. Empty: the default.
  */
-live_model: string }
+live_model: string; 
+/**
+ * Where the on-screen pill sits while recording.
+ */
+pill: PillPosition; 
+/**
+ * Remind the user of a recording that seems forgotten.
+ */
+reminders: boolean }
 export type MeetingState = { supported: boolean; recording: Meeting | null; live: boolean; live_lines: TranscriptLine[]; job: MeetingProgress | null; settings: MeetingSettings; 
 /**
  * Id of the model that tells voices apart.
@@ -2572,6 +2600,7 @@ export type OverlayStyle = "none" | "minimal" | "live"
 export type PaginatedHistory = { entries: HistoryEntry[]; has_more: boolean }
 export type PasteMethod = "ctrl_v" | "direct" | "none" | "shift_insert" | "ctrl_shift_v" | "external_script"
 export type PermissionAccess = "allowed" | "denied" | "unknown"
+export type PillPosition = "off" | "top" | "bottom"
 /**
  * Which engine kind produced a run. Rides the `requested` line so a log
  * reader can tell the three paths apart before any other field.

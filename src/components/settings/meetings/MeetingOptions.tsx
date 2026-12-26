@@ -6,6 +6,7 @@ import {
   type MeetingSettings,
   type MeetingState,
   type ModelInfo,
+  type PillPosition,
 } from "@/bindings";
 import { getLanguageLabel } from "@/lib/constants/languages";
 import { formatModelSize } from "@/lib/utils/format";
@@ -220,6 +221,45 @@ export const MeetingOptions: React.FC<{ state: MeetingState }> = ({
       {settings.live_enabled && liveModel && !liveModel.is_downloaded && (
         <DownloadRow model={liveModel} />
       )}
+    </SettingsGroup>
+  );
+};
+
+/** What reminds the user that a recording is running. */
+export const MeetingReminders: React.FC<{ state: MeetingState }> = ({
+  state,
+}) => {
+  const { t } = useTranslation();
+  const { settings } = state;
+  const save = (change: Partial<MeetingSettings>) =>
+    void run(t, commands.setMeetingSettings({ ...settings, ...change }));
+
+  return (
+    <SettingsGroup title={t("meetings.settings.whileRecording")}>
+      <SettingContainer
+        title={t("meetings.settings.pill")}
+        description={t("meetings.settings.pillDescription")}
+        descriptionMode="inline"
+        grouped
+      >
+        <Dropdown
+          options={[
+            { value: "bottom", label: t("meetings.settings.pillBottom") },
+            { value: "top", label: t("meetings.settings.pillTop") },
+            { value: "off", label: t("meetings.settings.pillOff") },
+          ]}
+          selectedValue={settings.pill ?? "bottom"}
+          onSelect={(value) => save({ pill: value as PillPosition })}
+        />
+      </SettingContainer>
+      <ToggleSwitch
+        label={t("meetings.settings.reminders")}
+        description={t("meetings.settings.remindersDescription")}
+        descriptionMode="inline"
+        grouped
+        checked={settings.reminders ?? true}
+        onChange={(checked) => save({ reminders: checked })}
+      />
     </SettingsGroup>
   );
 };

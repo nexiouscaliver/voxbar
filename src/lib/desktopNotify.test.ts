@@ -39,8 +39,8 @@ class StubNotification {
   }
   static permissionOnRequest: "default" | "granted" | "denied" = "granted";
   static requestPermissionThrows = false;
-  constructor(title: string, options: { body?: string }) {
-    sent.push({ title, body: options.body ?? "" });
+  constructor() {
+    throw new Error("notices must not go through the webview's own API");
   }
 }
 
@@ -55,7 +55,10 @@ let stubRequestOutcome: "granted" | "denied" | "not_determined" | "unknown" =
 const stubWindow = {
   __TAURI_INTERNALS__: {
     metadata: { currentWindow: { label: "main" } },
-    invoke: async (cmd: string): Promise<unknown> => {
+    invoke: async (
+      cmd: string,
+      args?: Record<string, unknown>,
+    ): Promise<unknown> => {
       invokedCommands.push(cmd);
       if (cmd === "plugin:window|is_visible") return windowVisible;
       if (cmd === "plugin:notification|is_permission_granted")
@@ -78,6 +81,10 @@ const stubWindow = {
               ? "denied"
               : "default";
         return stubRequestOutcome;
+      }
+      if (cmd === "post_persistent_notice") {
+        // The Rust seam titles every notice with the product name.
+        sent.push({ title: "VoxBar", body: String(args?.body) });
       }
       return null;
     },
@@ -106,6 +113,7 @@ assert.deepEqual(sent, [{ title: "VoxBar", body: "hidden-window notice" }]);
 assert.deepEqual(invokedCommands, [
   "plugin:window|is_visible",
   "notification_permission_state",
+  "post_persistent_notice",
 ]);
 
 // Permission-once logic lives in primeNotificationPermission (AUD-03):

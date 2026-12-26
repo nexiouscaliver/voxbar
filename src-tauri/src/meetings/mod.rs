@@ -14,9 +14,11 @@ mod align;
 mod capture;
 pub mod commands;
 mod live;
+mod pill;
 mod pipeline;
 mod store;
 mod voiceprint;
+mod watch;
 
 use crate::engine_supervisor::{EngineSupervisor, LoadSpec};
 use crate::managers::model::{
@@ -37,6 +39,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use store::Store;
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
+use watch::{Reminder, Watch};
 
 pub const SPEAKER_ME: &str = "me";
 pub const SPEAKER_OTHERS: &str = "others";
@@ -61,6 +64,18 @@ pub struct MeetingSettings {
     pub live_enabled: bool,
     /// Small model for the live view. Empty: the default.
     pub live_model: String,
+    /// Where the on-screen pill sits while recording.
+    pub pill: PillPosition,
+    /// Remind the user of a recording that seems forgotten.
+    pub reminders: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PillPosition {
+    Off,
+    Top,
+    Bottom,
 }
 
 impl Default for MeetingSettings {
@@ -71,6 +86,8 @@ impl Default for MeetingSettings {
             separate_speakers: true,
             live_enabled: false,
             live_model: String::new(),
+            pill: PillPosition::Bottom,
+            reminders: true,
         }
     }
 }
@@ -274,6 +291,67 @@ pub fn toggle(app: &AppHandle) {
     });
 }
 
+/// Id and category of the reminder, and the id of its Stop button.
+const REMINDER: &str = "meeting-reminder";
+const STOP: &str = "meeting-stop";
+const KEEP: &str = "meeting-keep";
+
+fn remind(app: &AppHandle, reminder: Reminder, elapsed_ms: u64) {
+    let settings = get_settings(app);
+    if !settings.meetings.reminders {
+        return;
+    }
+    info!("Meeting reminder: {reminder:?} at {elapsed_ms} ms");
+    let strings = crate::tray_i18n::get_tray_translations(Some(settings.app_language));
+    let body = match reminder {
+        Reminder::CallOver => strings.meeting_remind_over,
+        Reminder::Quiet => strings.meeting_remind_quiet,
+        Reminder::Long => strings.meeting_remind_long,
+    }
+    .replace("{{minutes}}", &(elapsed_ms / 60_000).to_string());
+    #[cfg(target_os = "macos")]
+    std::thread::spawn(move || {
+        use crate::notify::{Button, Notice};
+        let sent = crate::notify::send(Notice {
+            title: strings.meeting_remind_title,
+            body,
+            code: REMINDER.into(),
+            target: "meetings".into(),
+            buttons: vec![
+                Button {
+                    id: STOP,
+                    title: strings.meeting_stop,
+                },
+                Button {
+                    id: KEEP,
+                    title: strings.meeting_remind_keep,
+                },
+            ],
+            id: Some(REMINDER.into()),
+        });
+        if let Err(e) = sent {
+            warn!("The meeting reminder was not shown: {e}");
+        }
+    });
+    #[cfg(not(target_os = "macos"))]
+    let _ = (body, REMINDER, KEEP);
+}
+
+/// A button on the reminder. Returns whether it was one of ours.
+pub fn reminder_action(app: &AppHandle, action: &str) -> bool {
+    if action == STOP {
+        if let Some(manager) = app.try_state::<Arc<MeetingManager>>() {
+            let manager = Arc::clone(&manager);
+            std::thread::spawn(move || {
+                if let Err(e) = manager.stop() {
+                    error!("Stopping the meeting from its reminder failed: {e}");
+                }
+            });
+        }
+    }
+    action == STOP || action == KEEP
+}
+
 impl MeetingManager {
     pub fn is_recording(&self) -> bool {
         lock(&self.recording).is_some()
@@ -303,8 +381,15 @@ impl MeetingManager {
 
     pub fn save_settings(&self, meetings: MeetingSettings) {
         let mut settings = get_settings(&self.app);
+        let position = meetings.pill;
         settings.meetings = meetings;
         crate::settings::write_settings(&self.app, settings);
+        if self.is_recording() {
+            match position {
+                PillPosition::Off => pill::hide(&self.app),
+                _ => pill::show(&self.app, position),
+            }
+        }
         self.changed();
     }
 
@@ -364,8 +449,14 @@ impl MeetingManager {
         let app = self.app.clone();
         let manager = Arc::downgrade(self);
         let stopping = AtomicBool::new(false);
+        let watch = Mutex::new(Watch::default());
         let on_status = move |status: &CaptureStatus| {
             let _ = level_event(status, lock(&live_error).clone()).emit(&app);
+            let forgotten =
+                lock(&watch).tick(status.elapsed_ms, status.mic_level, status.system_level);
+            if let Some(reminder) = forgotten {
+                remind(&app, reminder, status.elapsed_ms);
+            }
             if status.write_error.is_some() && !stopping.swap(true, Ordering::SeqCst) {
                 // From another thread: stopping joins the one calling this.
                 if let Some(manager) = manager.upgrade() {
@@ -395,6 +486,15 @@ impl MeetingManager {
         });
         drop(recording);
         self.changed();
+        let position = self.settings().pill;
+        if position != PillPosition::Off {
+            pill::show(&self.app, position);
+        }
+        // Ask now, not hours later when the reminder is due.
+        #[cfg(target_os = "macos")]
+        if self.settings().reminders {
+            std::thread::spawn(crate::notification_permission::request_if_needed);
+        }
         Ok(())
     }
 
@@ -439,6 +539,9 @@ impl MeetingManager {
             std::thread::spawn(move || live.stop());
         }
         self.paused.store(false, Ordering::SeqCst);
+        pill::hide(&self.app);
+        #[cfg(target_os = "macos")]
+        crate::notify::withdraw(REMINDER);
         let id = meeting.id.clone();
         let saved = match result {
             Ok(recorded) => {
