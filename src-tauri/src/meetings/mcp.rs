@@ -8,7 +8,7 @@ use super::agent::{self, Action, LineEdit, Reply};
 use super::listen;
 use super::pipeline::Report;
 use super::store::{clock, speaker_name, Store};
-use super::{Meeting, MeetingStatus, TranscriptLine};
+use super::{Meeting, MeetingStatus, NotePreset, PolishPreset, TranscriptLine};
 use base64::Engine;
 use chrono::{Local, TimeZone};
 use serde::Deserialize;
@@ -151,7 +151,7 @@ impl Server {
                      check get_status, then read the meeting again.",
                 )
             }),
-            "correct_transcript" => with(arguments, |a: UndoArgs| {
+            "correct_transcript" => with(arguments, |a: CorrectArgs| {
                 let id = self.meeting(&a.id)?.id;
                 if a.undo {
                     self.act(
@@ -160,12 +160,27 @@ impl Server {
                     )
                 } else {
                     self.act(
-                        &Action::Polish { id },
-                        "Correcting with the language model set in VoxBar. Check get_status, then \
+                        &Action::Polish {
+                            id,
+                            preset: a.preset,
+                        },
+                        "Working on it with the language model set in VoxBar. Check get_status, then \
                          read the meeting again.",
                     )
                 }
             }),
+            "make_notes" => with(arguments, |a: NoteArgs| {
+                let id = self.meeting(&a.id)?.id;
+                self.act(
+                    &Action::WriteNote {
+                        id,
+                        preset: a.preset,
+                    },
+                    "Writing with the language model set in VoxBar. Check get_status, then read it \
+                     with get_notes.",
+                )
+            }),
+            "get_notes" => with(arguments, |a| self.notes(a)),
             "rename_meeting" => with(arguments, |a: RenameArgs| {
                 let id = self.meeting(&a.id)?.id;
                 self.act(&Action::Rename { id, title: a.title }, "Renamed.")
@@ -334,6 +349,11 @@ impl Server {
         if meeting.edited {
             let _ = writeln!(out, "Edited since it was transcribed.");
         }
+        let notes = self.store.notes(&meeting.id)?;
+        if !notes.is_empty() {
+            let kinds: Vec<String> = notes.iter().map(|note| key(note.preset)).collect();
+            let _ = writeln!(out, "Notes, for get_notes: {}", kinds.join(", "));
+        }
         let folder = self.store.folder(&meeting.id)?;
         let _ = writeln!(
             out,
@@ -380,6 +400,35 @@ impl Server {
                 out,
                 "\nMore follows: ask again with from_line {}.",
                 index + 1
+            );
+        }
+        Ok(vec![text(out)])
+    }
+
+    fn notes(&self, a: GetNotesArgs) -> Answer {
+        let meeting = self.meeting(&a.id)?;
+        let mut notes = self.store.notes(&meeting.id)?;
+        notes.retain(|note| a.preset.is_none_or(|preset| preset == note.preset));
+        if notes.is_empty() {
+            return Ok(vec![text(
+                "There are none yet. Write them yourself from get_meeting, or have VoxBar do it \
+                 with make_notes.",
+            )]);
+        }
+        let mut out = String::new();
+        for note in notes {
+            let _ = writeln!(
+                out,
+                "# {} ({}), written by {}{}\n\n{}\n",
+                note.preset.title(),
+                key(note.preset),
+                note.model,
+                if note.outdated {
+                    ", from an older version of the transcript"
+                } else {
+                    ""
+                },
+                note.text
             );
         }
         Ok(vec![text(out)])
@@ -493,7 +542,11 @@ impl Server {
             if let Some(running) = progress(&reply) {
                 out = running;
             } else if let Some(why) = &reply.polish_failure {
-                let _ = write!(out, " The last AI correction failed: {}", explain(why));
+                let _ = write!(
+                    out,
+                    " The last work of the language model failed: {}",
+                    explain(why)
+                );
             }
         }
         if let Some(id) = &reply.recording {
@@ -522,13 +575,18 @@ fn explain(error: &str) -> String {
     match error {
         "busy" => "VoxBar is already working on a meeting; check get_status and try later.",
         "not-transcribed" => "Transcribe the meeting first.",
-        "polish-weak" => {
-            "The language model set in VoxBar is too small for this. You can correct the lines yourself \
-             with edit_transcript, or the user can choose a larger model in VoxBar."
+        "polish-weak" | "notes-tiny" => {
+            "The language model set in VoxBar is too small for this. You can do it yourself, with \
+             get_meeting and edit_transcript, or the user can choose a larger model in VoxBar."
         }
+        "notes-too-long" => {
+            "The language model set in VoxBar cannot read enough at once. You can write the notes \
+             yourself from get_meeting, or the user can give the model a larger context."
+        }
+        "nothing-said" => "Nobody speaks in this transcript.",
         "polish-server" | "polish-engine" => {
             "No language model is set up; the user can choose one in VoxBar under Meetings, AI \
-             corrections. You could also correct the lines yourself with edit_transcript."
+             model. You could also do it yourself, with get_meeting and edit_transcript."
         }
         other => other,
     }
@@ -582,6 +640,11 @@ fn numbered(meeting: &Meeting, index: usize, line: &TranscriptLine) -> String {
         speaker_name(meeting, &line.speaker),
         line.text
     )
+}
+
+/// A preset as tools name it.
+fn key(preset: NotePreset) -> String {
+    json!(preset).as_str().unwrap_or_default().into()
 }
 
 fn title(meeting: &Meeting) -> &str {
@@ -686,10 +749,24 @@ struct TranscribeArgs {
 }
 
 #[derive(Deserialize)]
-struct UndoArgs {
+struct CorrectArgs {
     id: String,
     #[serde(default)]
+    preset: PolishPreset,
+    #[serde(default)]
     undo: bool,
+}
+
+#[derive(Deserialize)]
+struct NoteArgs {
+    id: String,
+    preset: NotePreset,
+}
+
+#[derive(Deserialize)]
+struct GetNotesArgs {
+    id: String,
+    preset: Option<NotePreset>,
 }
 
 #[derive(Deserialize)]
@@ -727,6 +804,7 @@ fn tools() -> Vec<Value> {
     let string = |what: &str| json!({"type": "string", "description": what});
     let number = |what: &str| json!({"type": "integer", "minimum": 1, "description": what});
     let flag = |what: &str| json!({"type": "boolean", "description": what});
+    let kind = |what: &str| json!({"type": "string", "enum": NotePreset::ALL, "description": what});
     let read = |name: &str, title: &str, about: &str, properties: Value, required: &[&str]| {
         tool(
             name,
@@ -791,6 +869,14 @@ fn tools() -> Vec<Value> {
             &["id"],
         ),
         read(
+            "get_notes",
+            "Read notes",
+            "Read what VoxBar's language model or the user wrote about a meeting: a summary, a \
+             to-do list, minutes and so on. A ticked box is a task the user finished.",
+            json!({"id": id, "preset": kind("Only this one; all if not given")}),
+            &["id"],
+        ),
+        read(
             "get_transcription_details",
             "How the transcript was made",
             "How VoxBar got the words and speakers of each clip: the track it came from, how well \
@@ -829,11 +915,31 @@ fn tools() -> Vec<Value> {
         change(
             "correct_transcript",
             "Correct with a language model",
-            "Have the language model set in VoxBar fix misheard words, or take its corrections \
-             back. Returns at once; follow it with get_status.",
-            json!({"id": id, "undo": flag("Take the corrections back")}),
+            "Have the language model set in VoxBar work on every line's words, or take its work \
+             back. Speakers and times stay. Returns at once; follow it with get_status.",
+            json!({
+                "id": id,
+                "preset": {
+                    "type": "string",
+                    "enum": [PolishPreset::Fix, PolishPreset::Tidy, PolishPreset::English],
+                    "description": "fix corrects misheard words, the default; tidy also removes \
+                                    fillers and false starts; english also translates",
+                },
+                "undo": flag("Take the changes back"),
+            }),
             &["id"],
             false,
+        ),
+        change(
+            "make_notes",
+            "Write notes with a language model",
+            "Have the language model set in VoxBar write a document from the transcript and keep \
+             it with the meeting, where the user sees it. This replaces the last one of the same \
+             kind and the user's changes to it, so look with get_notes first. Returns at once; \
+             follow it with get_status.",
+            json!({"id": id, "preset": kind("What to write")}),
+            &["id", "preset"],
+            true,
         ),
         change(
             "rename_meeting",
@@ -910,6 +1016,7 @@ fn tool(
 mod tests {
     use super::*;
     use crate::meetings::capture::{MIC_FILE, SYSTEM_FILE};
+    use crate::meetings::MeetingNote;
 
     fn server() -> (tempfile::TempDir, Server, String) {
         let dir = tempfile::tempdir().unwrap();
@@ -1006,6 +1113,33 @@ mod tests {
             json!({"id": id, "from": "01:00", "to": 63, "speaker": "me"}),
         );
         assert!(part.contains("[32]") && !part.contains("[31]") && !part.contains("[33]"));
+    }
+
+    #[test]
+    fn notes_can_be_read_while_voxbar_is_closed() {
+        let (_dir, server, id) = server();
+        assert!(call(&server, "get_notes", json!({"id": id}))
+            .0
+            .contains("none yet"));
+        let note = MeetingNote {
+            preset: NotePreset::ToDo,
+            text: "- [ ] Book the room".into(),
+            model: "some-model".into(),
+            made_at: 1,
+            made_from: "of something older".into(),
+            edited: false,
+            outdated: false,
+        };
+        server.store.save_note(&id, note).unwrap();
+        let (read, _) = call(&server, "get_notes", json!({"id": id, "preset": "to_do"}));
+        assert!(read.contains("# To-do list (to_do), written by some-model, from an older"));
+        assert!(read.contains("- [ ] Book the room"));
+        let (other, _) = call(&server, "get_notes", json!({"id": id, "preset": "minutes"}));
+        assert!(other.contains("none yet"));
+        assert!(call(&server, "get_notes", json!({"id": id, "preset": "poem"})).1);
+        assert!(call(&server, "get_meeting", json!({"id": id}))
+            .0
+            .contains("Notes, for get_notes: to_do"));
     }
 
     #[test]

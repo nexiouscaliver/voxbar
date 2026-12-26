@@ -1,7 +1,8 @@
 //! Tauri commands for the Meetings page.
 
 use super::{
-    Meeting, MeetingDetail, MeetingManager, MeetingSettings, MeetingState, TranscriptLine,
+    Meeting, MeetingDetail, MeetingManager, MeetingSettings, MeetingState, NotePreset,
+    PolishPreset, TranscriptLine,
 };
 use base64::Engine;
 use std::sync::Arc;
@@ -188,8 +189,35 @@ pub async fn get_meeting_clip(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn polish_meeting(meetings: Meetings<'_>, id: String) -> Result<(), String> {
-    blocking(meetings, move |m| m.polish(&id)).await
+pub async fn polish_meeting(
+    meetings: Meetings<'_>,
+    id: String,
+    preset: PolishPreset,
+) -> Result<(), String> {
+    blocking(meetings, move |m| m.polish(&id, preset)).await
+}
+
+/// Write a document from the transcript, in place of the last of its kind.
+#[tauri::command]
+#[specta::specta]
+pub async fn write_meeting_note(
+    meetings: Meetings<'_>,
+    id: String,
+    preset: NotePreset,
+) -> Result<(), String> {
+    blocking(meetings, move |m| m.write_note(&id, preset)).await
+}
+
+/// Change a document's words. Empty text deletes it.
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_meeting_note(
+    meetings: Meetings<'_>,
+    id: String,
+    preset: NotePreset,
+    text: String,
+) -> Result<(), String> {
+    blocking(meetings, move |m| m.edit_note(&id, preset, &text)).await
 }
 
 #[tauri::command]

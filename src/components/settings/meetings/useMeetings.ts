@@ -61,9 +61,14 @@ export const useMeetings = () => {
     listeners.push(
       events.meetingPolishFailedEvent.listen((event) =>
         toast.error(
-          t("meetings.detail.polishFailed", {
-            error: meetingError(t, event.payload.error),
-          }),
+          t(
+            event.payload.note
+              ? "meetings.notes.failed"
+              : "meetings.detail.polishFailed",
+            {
+              error: meetingError(t, event.payload.error),
+            },
+          ),
         ),
       ),
     );

@@ -3062,18 +3062,21 @@ pub static ACTION_MAP: Lazy<HashMap<String, Arc<dyn ShortcutAction>>> = Lazy::ne
 
 /// Run a meeting's own instructions through the engine the Post Process page
 /// has selected. `None` when it could not answer; the run record says why.
+/// `id` and `language` tell the output checks what kind of answer to expect.
 pub(crate) async fn post_process_for_meeting(
     app: &AppHandle,
     settings: &AppSettings,
     text: &str,
     instructions: &str,
+    id: &str,
+    language: &str,
     is_cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> Option<String> {
     let prompt = crate::settings::LLMPrompt {
-        id: "meeting".into(),
+        id: id.into(),
         name: "Meeting".into(),
         prompt: instructions.into(),
-        language: "auto".into(),
+        language: language.into(),
         register: Default::default(),
         description: String::new(),
         is_builtin: false,
@@ -4660,6 +4663,7 @@ mod tests {
         Ok(crate::llm_client::PostProcessCompletion {
             content: Some(content.to_string()),
             transport_retries,
+            prompt_tokens: 0,
         })
     }
 
