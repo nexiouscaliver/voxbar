@@ -62,7 +62,7 @@ const CHANGES: [PolishPreset, LucideIcon][] = [
   ["english", Languages],
 ];
 
-const Card: React.FC<{
+const Chip: React.FC<{
   preset: NotePreset | PolishPreset;
   icon: LucideIcon;
   disabled: boolean;
@@ -72,33 +72,24 @@ const Card: React.FC<{
 }> = ({ preset, icon: Icon, disabled, written, open, onClick }) => {
   const { t } = useTranslation();
   return (
-    <button
-      type="button"
-      className={`flex cursor-pointer items-start gap-2 rounded-lg border p-2 text-start transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-        open
-          ? "border-logo-primary bg-logo-primary/10"
-          : "border-mid-gray/20 bg-mid-gray/10 hover:border-logo-primary"
-      }`}
+    <Button
+      size="sm"
+      variant={open ? "primary-soft" : "secondary"}
+      className="flex items-center gap-1.5"
+      title={t(`meetings.presets.${preset}.about`)}
       disabled={disabled}
       aria-pressed={open}
       onClick={onClick}
     >
-      <Icon className="mt-0.5 h-4 w-4 shrink-0 text-logo-primary" />
-      <span className="min-w-0 flex-1">
-        <span className="flex items-center gap-1 text-sm font-medium">
-          {t(`meetings.presets.${preset}.name`)}
-          {written && (
-            <Check
-              className="h-3.5 w-3.5 text-logo-primary"
-              aria-label={t("meetings.notes.written")}
-            />
-          )}
-        </span>
-        <span className="block text-xs text-secondary">
-          {t(`meetings.presets.${preset}.about`)}
-        </span>
-      </span>
-    </button>
+      <Icon className="h-3.5 w-3.5 text-logo-primary" />
+      {t(`meetings.presets.${preset}.name`)}
+      {written && (
+        <Check
+          className="h-3.5 w-3.5 text-logo-primary"
+          aria-label={t("meetings.notes.written")}
+        />
+      )}
+    </Button>
   );
 };
 
@@ -140,7 +131,7 @@ const Note: React.FC<{
   };
 
   return (
-    <div className="space-y-3 border-t border-mid-gray/20 p-4">
+    <div className="space-y-3 p-4">
       <div className="flex flex-wrap items-center gap-2">
         <p className="me-auto text-xs text-secondary">
           {t("meetings.notes.by", {
@@ -261,21 +252,24 @@ export const MeetingPresets: React.FC<MeetingPresetsProps> = ({
   return (
     <>
       <SettingsGroup title={t("meetings.notes.title")}>
-        <div className="grid grid-cols-2 gap-2 p-4 md:grid-cols-3">
-          {NOTES.map(([preset, icon]) => {
-            const written = notes.some((made) => made.preset === preset);
-            return (
-              <Card
-                key={preset}
-                preset={preset}
-                icon={icon}
-                disabled={busy && !written}
-                written={written}
-                open={written && open === preset}
-                onClick={() => choose(preset, written)}
-              />
-            );
-          })}
+        <div className="space-y-3 p-4">
+          <div className="flex flex-wrap gap-2">
+            {NOTES.map(([preset, icon]) => {
+              const written = notes.some((made) => made.preset === preset);
+              return (
+                <Chip
+                  key={preset}
+                  preset={preset}
+                  icon={icon}
+                  disabled={busy && !written}
+                  written={written}
+                  open={written && open === preset}
+                  onClick={() => choose(preset, written)}
+                />
+              );
+            })}
+          </div>
+          <p className="text-xs text-secondary">{t("meetings.notes.hint")}</p>
         </div>
         {note && (
           <Note
@@ -286,14 +280,11 @@ export const MeetingPresets: React.FC<MeetingPresetsProps> = ({
             locked={working}
           />
         )}
-        <p className="px-4 pb-3 text-xs text-secondary">
-          {t("meetings.notes.hint")}
-        </p>
       </SettingsGroup>
       <SettingsGroup title={t("meetings.notes.changeTitle")}>
-        <div className="grid grid-cols-2 gap-2 p-4 md:grid-cols-3">
+        <div className="flex flex-wrap gap-2 p-4">
           {CHANGES.map(([preset, icon]) => (
-            <Card
+            <Chip
               key={preset}
               preset={preset}
               icon={icon}
@@ -301,20 +292,18 @@ export const MeetingPresets: React.FC<MeetingPresetsProps> = ({
               onClick={() => void run(t, commands.polishMeeting(id, preset))}
             />
           ))}
-        </div>
-        {meeting.polished_by && !working && (
-          <div className="px-4 pb-4">
+          {meeting.polished_by && !working && (
             <Button
               size="sm"
-              variant="secondary"
+              variant="ghost"
               className="flex items-center gap-1.5"
               onClick={() => void run(t, commands.unpolishMeeting(id))}
             >
               <Undo2 className="h-3.5 w-3.5" />
               {t("meetings.detail.unpolish")}
             </Button>
-          </div>
-        )}
+          )}
+        </div>
       </SettingsGroup>
     </>
   );

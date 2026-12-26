@@ -5,6 +5,7 @@
 
 use super::pipeline::Cancelled;
 use super::TranscriptLine;
+use crate::post_process_runs::dominant_script;
 use anyhow::{bail, Result};
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
@@ -140,7 +141,11 @@ pub fn polish(
             let words = answer
                 .get(&(index + 1))
                 .map(|words| without_speaker(words, &speaker))
-                .filter(|words| is_a_correction(&line.text, words));
+                .filter(|words| is_a_correction(&line.text, words))
+                // Told to keep Hindi in Roman letters, some do not.
+                .filter(|words| {
+                    request.preset == PolishPreset::English || same_script(&line.text, words)
+                });
             match words {
                 Some(words) => line.text = words.to_string(),
                 None => untouched += 1,
@@ -249,6 +254,13 @@ fn is_a_correction(old: &str, new: &str) -> bool {
     after > 0 && after <= before * 2 + 20 && after * 5 + 40 >= before * 2
 }
 
+fn same_script(old: &str, new: &str) -> bool {
+    match (dominant_script(old), dominant_script(new)) {
+        (Some(old), Some(new)) => old == new,
+        _ => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,8 +287,16 @@ mod tests {
         lines: &[TranscriptLine],
         ask: &dyn Fn(&str, &str) -> Result<String>,
     ) -> Result<Polished> {
+        run_as(PolishPreset::Fix, lines, ask)
+    }
+
+    fn run_as(
+        preset: PolishPreset,
+        lines: &[TranscriptLine],
+        ask: &dyn Fn(&str, &str) -> Result<String>,
+    ) -> Result<Polished> {
         let request = Request {
-            preset: PolishPreset::Fix,
+            preset,
             lines,
             speaker: &name,
             vocabulary: &["Postgres".into()],
@@ -311,6 +331,19 @@ mod tests {
                 (&old.speaker, old.start_ms, old.end_ms)
             );
         }
+    }
+
+    #[test]
+    fn only_a_translation_may_change_the_script() {
+        let roman = lines(&["bahut badhiya sir", "ok"]);
+        let answer = |_: &str, _: &str| Ok("[1] बहुत बढ़िया सर\n[2] OK.".into());
+        let tidied = run_as(PolishPreset::Tidy, &roman, &answer).unwrap();
+        assert_eq!(tidied.lines[0].text, "bahut badhiya sir");
+        assert_eq!((tidied.changed, tidied.untouched), (1, 1));
+        let hindi = lines(&["बहुत बढ़िया सर"]);
+        let translate = |_: &str, _: &str| Ok("[1] Very good, sir.".into());
+        let english = run_as(PolishPreset::English, &hindi, &translate).unwrap();
+        assert_eq!(english.lines[0].text, "Very good, sir.");
     }
 
     #[test]
