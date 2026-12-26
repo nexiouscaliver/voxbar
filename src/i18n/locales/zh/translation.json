@@ -1520,7 +1520,8 @@
       "accuracy": "accuracy {{score}}",
       "notDownloaded": "not downloaded",
       "download": "Download {{name}} ({{size}})",
-      "downloading": "Downloading {{name}}: {{percent}}%"
+      "downloading": "Downloading {{name}}: {{percent}}%",
+      "englishModelMissing": "English lines will be more accurate with a second model. VoxBar uses it for the English parts and Hinglish Apex for the Hindi parts."
     },
     "list": {
       "title": "Recordings",
@@ -1548,7 +1549,11 @@
       "model": "Transcribed with {{model}}",
       "skipped": "Some parts could not be transcribed: {{count}}.",
       "failed": "Transcription failed: {{error}}",
-      "saveName": "Save name"
+      "saveName": "Save name",
+      "callEnded": "The call ended at {{end}}, but the recording ran on for {{extra}} more. Only the call was transcribed. The full recording is kept.",
+      "callEndedAll": "The call ended at {{end}}. This transcript also covers the {{extra}} recorded after it.",
+      "transcribeWhole": "Transcribe everything",
+      "transcribeCall": "Only the call"
     },
     "speaker": {
       "me": "Me",

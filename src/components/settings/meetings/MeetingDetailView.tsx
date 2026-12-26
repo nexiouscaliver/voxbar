@@ -144,7 +144,7 @@ export const MeetingDetailView: React.FC<MeetingDetailViewProps> = ({
           <Button
             size="sm"
             variant={transcribed ? "secondary" : "primary"}
-            onClick={() => void run(t, commands.transcribeMeeting(id))}
+            onClick={() => void run(t, commands.transcribeMeeting(id, false))}
           >
             {t(
               transcribed
@@ -193,6 +193,36 @@ export const MeetingDetailView: React.FC<MeetingDetailViewProps> = ({
           {t("meetings.detail.failed", {
             error: meetingError(t, meeting.error),
           })}
+        </Alert>
+      )}
+      {transcribed && !working && meeting.call_end_ms != null && (
+        <Alert variant="info">
+          <div className="flex flex-wrap items-center gap-2">
+            <span>
+              {t(
+                meeting.whole
+                  ? "meetings.detail.callEndedAll"
+                  : "meetings.detail.callEnded",
+                {
+                  end: formatClock(meeting.call_end_ms),
+                  extra: formatClock(meeting.duration_ms - meeting.call_end_ms),
+                },
+              )}
+            </span>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() =>
+                void run(t, commands.transcribeMeeting(id, !meeting.whole))
+              }
+            >
+              {t(
+                meeting.whole
+                  ? "meetings.detail.transcribeCall"
+                  : "meetings.detail.transcribeWhole",
+              )}
+            </Button>
+          </div>
         </Alert>
       )}
       {transcribed && (meeting.skipped ?? 0) > 0 && (

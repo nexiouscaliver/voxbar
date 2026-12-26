@@ -51,8 +51,12 @@ pub async fn get_meeting(meetings: Meetings<'_>, id: String) -> Result<MeetingDe
 
 #[tauri::command]
 #[specta::specta]
-pub async fn transcribe_meeting(meetings: Meetings<'_>, id: String) -> Result<(), String> {
-    blocking(meetings, move |m| m.transcribe(&id)).await
+pub async fn transcribe_meeting(
+    meetings: Meetings<'_>,
+    id: String,
+    whole: bool,
+) -> Result<(), String> {
+    blocking(meetings, move |m| m.transcribe(&id, whole)).await
 }
 
 #[tauri::command]
