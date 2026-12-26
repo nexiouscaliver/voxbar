@@ -1,6 +1,9 @@
 //! Tauri commands for the Meetings page.
 
-use super::{Meeting, MeetingDetail, MeetingManager, MeetingSettings, MeetingState};
+use super::{
+    Meeting, MeetingDetail, MeetingManager, MeetingSettings, MeetingState, TranscriptLine,
+};
+use base64::Engine;
 use std::sync::Arc;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
@@ -51,8 +54,12 @@ pub async fn get_meeting(meetings: Meetings<'_>, id: String) -> Result<MeetingDe
 
 #[tauri::command]
 #[specta::specta]
-pub async fn transcribe_meeting(meetings: Meetings<'_>, id: String) -> Result<(), String> {
-    blocking(meetings, move |m| m.transcribe(&id)).await
+pub async fn transcribe_meeting(
+    meetings: Meetings<'_>,
+    id: String,
+    whole: bool,
+) -> Result<(), String> {
+    blocking(meetings, move |m| m.transcribe(&id, whole)).await
 }
 
 #[tauri::command]
@@ -113,4 +120,94 @@ pub async fn set_meeting_settings(
         Ok(())
     })
     .await
+}
+
+/// Open or close the pill's card.
+#[tauri::command]
+#[specta::specta]
+pub async fn open_meeting_pill(
+    app: AppHandle,
+    meetings: Meetings<'_>,
+    open: bool,
+) -> Result<(), String> {
+    super::pill::resize(&app, open, meetings.settings().pill);
+    Ok(())
+}
+
+/// Bring VoxBar forward on the Meetings page.
+#[tauri::command]
+#[specta::specta]
+pub async fn show_meetings_page(app: AppHandle) -> Result<(), String> {
+    crate::persistent_notice::open_target(&app, "meeting-reminder", "meetings");
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_meeting_lines(
+    meetings: Meetings<'_>,
+    id: String,
+    lines: Vec<TranscriptLine>,
+) -> Result<(), String> {
+    blocking(meetings, move |m| m.save_lines(&id, lines)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn restore_meeting_lines(meetings: Meetings<'_>, id: String) -> Result<(), String> {
+    blocking(meetings, move |m| m.restore_lines(&id)).await
+}
+
+/// Part of the recording as a base64 WAV file.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_meeting_clip(
+    meetings: Meetings<'_>,
+    id: String,
+    start_ms: i64,
+    end_ms: i64,
+) -> Result<String, String> {
+    blocking(meetings, move |m| {
+        let wav = m.clip(&id, start_ms, end_ms)?;
+        Ok(base64::engine::general_purpose::STANDARD.encode(wav))
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn polish_meeting(meetings: Meetings<'_>, id: String) -> Result<(), String> {
+    blocking(meetings, move |m| m.polish(&id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn unpolish_meeting(meetings: Meetings<'_>, id: String) -> Result<(), String> {
+    blocking(meetings, move |m| m.unpolish(&id)).await
+}
+
+/// Returns what the model answered.
+#[tauri::command]
+#[specta::specta]
+pub async fn test_meeting_polish(meetings: Meetings<'_>) -> Result<String, String> {
+    blocking(meetings, |m| m.test_polish()).await
+}
+
+/// An empty key removes the saved one. Keys are never sent back to the page.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_meeting_polish_key(meetings: Meetings<'_>, key: String) -> Result<(), String> {
+    blocking(meetings, move |m| {
+        m.set_polish_key(&key);
+        Ok(())
+    })
+    .await
+}
+
+/// What an AI agent runs, with `--mcp`, to reach the meetings.
+#[tauri::command]
+#[specta::specta]
+pub fn get_mcp_program() -> Result<String, String> {
+    let program = std::env::current_exe().map_err(|e| e.to_string())?;
+    Ok(program.to_string_lossy().into_owned())
 }

@@ -21,6 +21,8 @@ mod managers;
 mod meetings;
 mod memory;
 mod notification_permission;
+#[cfg(target_os = "macos")]
+mod notify;
 mod number_format;
 mod overlay;
 mod paste_tx;
@@ -254,6 +256,12 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     // Companion devices (phones as remote mics). Honors the OFF-by-default
     // setting: an inert manager with no listener/threads until enabled.
     companion::init(app_handle);
+
+    #[cfg(target_os = "macos")]
+    {
+        let app = app_handle.clone();
+        notify::listen(move |activation| persistent_notice::activated(&app, activation));
+    }
 
     // Also rescues a recording cut short by a crash or a forced quit.
     meetings::init(app_handle);
@@ -826,6 +834,17 @@ fn run_headless_transcription(app: &AppHandle, args: &CliArgs) -> i32 {
         println!("text: {}", text);
     }
     0
+}
+
+/// `--mcp`: serve meetings to an AI agent. Returns the exit code.
+pub fn run_mcp() -> i32 {
+    #[cfg(target_os = "macos")]
+    return meetings::mcp::run();
+    #[cfg(not(target_os = "macos"))]
+    {
+        eprintln!("voxbar: meetings are only recorded on macOS");
+        1
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1497,6 +1516,16 @@ fn build_specta_builder() -> Builder<tauri::Wry> {
             meetings::commands::delete_meeting,
             meetings::commands::open_meeting_folder,
             meetings::commands::set_meeting_settings,
+            meetings::commands::open_meeting_pill,
+            meetings::commands::polish_meeting,
+            meetings::commands::get_mcp_program,
+            meetings::commands::unpolish_meeting,
+            meetings::commands::test_meeting_polish,
+            meetings::commands::set_meeting_polish_key,
+            meetings::commands::save_meeting_lines,
+            meetings::commands::restore_meeting_lines,
+            meetings::commands::get_meeting_clip,
+            meetings::commands::show_meetings_page,
             commands::history::get_history_entries,
             commands::history::get_recent_companion_entries,
             commands::history::toggle_history_entry_saved,
@@ -1517,6 +1546,7 @@ fn build_specta_builder() -> Builder<tauri::Wry> {
             meetings::MeetingsChangedEvent,
             meetings::MeetingLevelEvent,
             meetings::MeetingLiveEvent,
+            meetings::MeetingPolishFailedEvent,
             managers::transcription::StreamTextEvent,
             managers::transcription::StreamPhaseEvent,
             managers::transcription::OverlayNoticeEvent,

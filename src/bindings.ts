@@ -1570,9 +1570,9 @@ async getMeeting(id: string) : Promise<Result<MeetingDetail, string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async transcribeMeeting(id: string) : Promise<Result<null, string>> {
+async transcribeMeeting(id: string, whole: boolean) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("transcribe_meeting", { id }) };
+    return { status: "ok", data: await TAURI_INVOKE("transcribe_meeting", { id, whole }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1621,6 +1621,104 @@ async openMeetingFolder(id: string) : Promise<Result<null, string>> {
 async setMeetingSettings(settings: MeetingSettings) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("set_meeting_settings", { settings }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Open or close the pill's card.
+ */
+async openMeetingPill(open: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("open_meeting_pill", { open }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async polishMeeting(id: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("polish_meeting", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * What an AI agent runs, with `--mcp`, to reach the meetings.
+ */
+async getMcpProgram() : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_mcp_program") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async unpolishMeeting(id: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("unpolish_meeting", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Returns what the model answered.
+ */
+async testMeetingPolish() : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("test_meeting_polish") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * An empty key removes the saved one. Keys are never sent back to the page.
+ */
+async setMeetingPolishKey(key: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_meeting_polish_key", { key }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async saveMeetingLines(id: string, lines: TranscriptLine[]) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("save_meeting_lines", { id, lines }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async restoreMeetingLines(id: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("restore_meeting_lines", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Part of the recording as a base64 WAV file.
+ */
+async getMeetingClip(id: string, startMs: number, endMs: number) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_meeting_clip", { id, startMs, endMs }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Bring VoxBar forward on the Meetings page.
+ */
+async showMeetingsPage() : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("show_meetings_page") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1759,10 +1857,8 @@ async requestNotificationPermission() : Promise<NotificationPermissionState> {
  * 
  * Fleet pass 2: the send is gated on the REAL macOS authorization state
  * (notification_permission), because the tauri plugin's desktop build
- * stubs every permission query as granted and mac-notification-sys
- * resolves a disabled-in-System-Settings send as a plain no-response -
- * the old path posted into a void with no log, no error, and no state
- * anywhere. Denied and Unknown are LOUD here (an actionable warn plus an
+ * stubs every permission query as granted, so the old path posted into a
+ * void with no log, no error, and no state anywhere. Denied and Unknown are LOUD here (an actionable warn plus an
  * Err the frontend logs); NotDetermined resolves with the system prompt
  * first, which is what makes the app's asks-once claim true.
  */
@@ -1783,6 +1879,7 @@ export const events = __makeEvents__<{
 historyUpdatePayload: HistoryUpdatePayload,
 meetingLevelEvent: MeetingLevelEvent,
 meetingLiveEvent: MeetingLiveEvent,
+meetingPolishFailedEvent: MeetingPolishFailedEvent,
 meetingsChangedEvent: MeetingsChangedEvent,
 overlayNoticeEvent: OverlayNoticeEvent,
 postProcessRunEvent: PostProcessRunEvent,
@@ -1793,6 +1890,7 @@ streamTextEvent: StreamTextEvent
 historyUpdatePayload: "history-update-payload",
 meetingLevelEvent: "meeting-level-event",
 meetingLiveEvent: "meeting-live-event",
+meetingPolishFailedEvent: "meeting-polish-failed-event",
 meetingsChangedEvent: "meetings-changed-event",
 overlayNoticeEvent: "overlay-notice-event",
 postProcessRunEvent: "post-process-run-event",
@@ -2412,6 +2510,22 @@ model?: string | null;
  */
 skipped?: number; 
 /**
+ * Where the call ended, when the recording ran on after it.
+ */
+call_end_ms?: number | null; 
+/**
+ * The transcript covers what was recorded after the call too.
+ */
+whole?: boolean; 
+/**
+ * The transcript was changed after the models wrote it.
+ */
+edited?: boolean; 
+/**
+ * The language model whose corrections the transcript holds.
+ */
+polished_by?: string | null; 
+/**
  * Names the user gave speakers, by speaker key.
  */
 speaker_names?: Partial<{ [key in string]: string }> }
@@ -2422,6 +2536,7 @@ export type MeetingDetail = { meeting: Meeting; lines: TranscriptLine[];
 live_lines: TranscriptLine[]; markdown: string }
 export type MeetingLevelEvent = { elapsed_ms: number; mic_level: number; system_level: number; mic_heard: boolean; system_heard: boolean; mic_name: string | null; mic_error: string | null; system_error: string | null; write_error: string | null; live_error: string | null }
 export type MeetingLiveEvent = { lines: TranscriptLine[] }
+export type MeetingPolishFailedEvent = { id: string; error: string }
 export type MeetingProgress = { id: string; stage: Stage; done: number; total: number }
 export type MeetingSettings = { 
 /**
@@ -2435,12 +2550,32 @@ language: string; separate_speakers: boolean; live_enabled: boolean;
 /**
  * Small model for the live view. Empty: the default.
  */
-live_model: string }
+live_model: string; 
+/**
+ * Where the on-screen pill sits while recording.
+ */
+pill: PillPosition; 
+/**
+ * Remind the user of a recording that seems forgotten.
+ */
+reminders: boolean; 
+/**
+ * What corrects a transcript when the user asks for it.
+ */
+polish: PolishSettings }
 export type MeetingState = { supported: boolean; recording: Meeting | null; live: boolean; live_lines: TranscriptLine[]; job: MeetingProgress | null; settings: MeetingSettings; 
 /**
  * Id of the model that tells voices apart.
  */
-speaker_model: string | null }
+speaker_model: string | null; 
+/**
+ * Id of the model that writes the English parts of mixed speech.
+ */
+english_model: string | null; 
+/**
+ * A key for the user's own correction server is saved.
+ */
+polish_key: boolean }
 export type MeetingStatus = "recording" | "recorded" | "transcribed"
 /**
  * Something in [`MeetingState`] or the meeting list changed.
@@ -2560,6 +2695,20 @@ export type OverlayStyle = "none" | "minimal" | "live"
 export type PaginatedHistory = { entries: HistoryEntry[]; has_more: boolean }
 export type PasteMethod = "ctrl_v" | "direct" | "none" | "shift_insert" | "ctrl_shift_v" | "external_script"
 export type PermissionAccess = "allowed" | "denied" | "unknown"
+export type PillPosition = "off" | "top" | "bottom"
+export type PolishSettings = { 
+/**
+ * Use the server below instead of the Post Process page's engine.
+ */
+own_server: boolean; 
+/**
+ * An OpenAI-compatible endpoint, such as `http://localhost:8000/v1`.
+ */
+base_url: string; model: string; 
+/**
+ * Added to the built-in instructions.
+ */
+instructions: string }
 /**
  * Which engine kind produced a run. Rides the `requested` line so a log
  * reader can tell the three paths apart before any other field.
@@ -2782,7 +2931,11 @@ export type ShortcutBinding = { id: string; name: string; description: string; d
  */
 export type SkipReason = "memory_gate" | "download_missing" | "engine_failed" | "timeout" | "length_guard" | "too_long"
 export type SoundTheme = "marimba" | "pop" | "custom"
-export type Stage = "listening" | "speakers" | "transcribing"
+export type Stage = "listening" | "speakers" | "transcribing" | 
+/**
+ * A language model is correcting the words.
+ */
+"polishing"
 /**
  * Phase of the streaming overlay card, emitted to drive its UI state.
  */

@@ -83,12 +83,15 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 tar = "0.4.44"
 flate2 = "1.0"
 sha2 = "0.10"
+base64 = "0.22"
 libc = "0.2"
 # Whisper-family models run through transcribe-cpp (GGUF/ggml, native backends);
 # transcribe-rs is now ONNX-only (Parakeet, Moonshine, SenseVoice, GigaAM,
 # Canary, Cohere). Per-platform backend features are added in the target tables
 # (Cargo unifies features, so `serde` here applies to every platform).
 transcribe-rs = { version = "0.3.8", features = ["onnx"] }
+# Voice fingerprints for meetings. The version vad-rs and transcribe-rs pin.
+ort = "=2.0.0-rc.12"
 transcribe-cpp = { version = "0.3.1", default-features = false, features = [
   "serde",
 ] }
@@ -206,11 +209,6 @@ objc2-service-management = "0.3.2"
 # mach bindings are deprecated in favor of this crate. macOS-only target
 # table entry: the crate refuses to compile on non-Apple targets.
 mach2 = "0.7"
-# The persistent-notice sender and its click leg (persistent_notice.rs).
-# Already in the tree as the tauri notification plugin's macOS backend
-# (notify-rust depends on it at this exact version), so promoting it to a
-# direct dependency downloads nothing new.
-mac-notification-sys = "0.6.15"
 # The REAL notification-authorization query/request (notification_permission.rs):
 # UNUserNotificationCenter bindings the tauri plugin's desktop build stubs as
 # always-granted. Both already sit in the tree through tauri's macOS stack at
@@ -218,6 +216,15 @@ mac-notification-sys = "0.6.15"
 objc2-user-notifications = { version = "0.3.2", default-features = false, features = [
     "UNUserNotificationCenter",
     "UNNotificationSettings",
+    "UNNotification",
+    "UNNotificationAction",
+    "UNNotificationCategory",
+    "UNNotificationContent",
+    "UNNotificationRequest",
+    "UNNotificationResponse",
+    "UNNotificationSound",
+    "UNNotificationTrigger",
+    "bitflags",
     "block2",
     "std",
 ] }

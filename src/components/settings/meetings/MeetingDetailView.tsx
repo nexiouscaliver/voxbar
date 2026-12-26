@@ -2,7 +2,15 @@ import React, { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { ArrowLeft, Copy, FolderOpen, Trash2 } from "lucide-react";
+import {
+  ArrowLeft,
+  Copy,
+  FolderOpen,
+  Pencil,
+  Sparkles,
+  Trash2,
+  Undo2,
+} from "lucide-react";
 import { toast } from "sonner";
 import {
   commands,
@@ -16,6 +24,7 @@ import { Button } from "../../ui/Button";
 import { Input } from "../../ui/Input";
 import { SettingsGroup } from "../../ui/SettingsGroup";
 import { formatClock } from "./meetingFormat";
+import { TranscriptEditor } from "./TranscriptEditor";
 import { TranscriptLines } from "./TranscriptLines";
 import { meetingError, run } from "./useMeetings";
 
@@ -37,6 +46,7 @@ export const MeetingDetailView: React.FC<MeetingDetailViewProps> = ({
   const [speaker, setSpeaker] = useState<{ key: string; name: string } | null>(
     null,
   );
+  const [editing, setEditing] = useState(false);
   const id = meeting.id;
   const job = state.job;
   const working = job?.id === id;
@@ -75,6 +85,23 @@ export const MeetingDetailView: React.FC<MeetingDetailViewProps> = ({
     if (confirmed && (await run(t, commands.deleteMeeting(id)))) onBack();
   };
 
+  const transcribe = async (whole: boolean) => {
+    const sure =
+      !meeting.edited ||
+      (await ask(t("meetings.detail.againConfirm"), {
+        title: t("meetings.detail.againTitle"),
+        kind: "warning",
+      }));
+    if (sure && (await run(t, commands.transcribeMeeting(id, whole)))) {
+      setEditing(false);
+    }
+  };
+
+  const copyId = async () => {
+    await writeText(id);
+    toast.success(t("meetings.detail.idCopied"));
+  };
+
   const copy = async () => {
     if (!detail) return;
     await writeText(detail.markdown);
@@ -83,7 +110,8 @@ export const MeetingDetailView: React.FC<MeetingDetailViewProps> = ({
 
   const progress = () => {
     if (!job) return "";
-    if (state.recording) return t("meetings.stage.paused");
+    if (state.recording && job.stage !== "polishing")
+      return t("meetings.stage.paused");
     const percent = job.total ? Math.round((job.done / job.total) * 100) : 0;
     return t(`meetings.stage.${job.stage}`, { percent });
   };
@@ -120,10 +148,22 @@ export const MeetingDetailView: React.FC<MeetingDetailViewProps> = ({
             formatClock(meeting.duration_ms),
             meeting.model &&
               t("meetings.detail.model", { model: meeting.model }),
+            meeting.polished_by
+              ? t("meetings.detail.polishedBy", { model: meeting.polished_by })
+              : meeting.edited && t("meetings.detail.edited"),
           ]
             .filter(Boolean)
             .join(" · ")}
         </p>
+        <button
+          type="button"
+          className="cursor-pointer font-mono text-xs text-secondary hover:text-text hover:underline"
+          title={t("meetings.detail.id", { id })}
+          aria-label={t("meetings.detail.id", { id })}
+          onClick={() => void copyId()}
+        >
+          {t("meetings.detail.idLabel", { id })}
+        </button>
       </div>
 
       <div className="flex flex-wrap items-center gap-2 px-1">
@@ -144,13 +184,48 @@ export const MeetingDetailView: React.FC<MeetingDetailViewProps> = ({
           <Button
             size="sm"
             variant={transcribed ? "secondary" : "primary"}
-            onClick={() => void run(t, commands.transcribeMeeting(id))}
+            onClick={() => void transcribe(false)}
           >
             {t(
               transcribed
                 ? "meetings.detail.again"
                 : "meetings.detail.transcribe",
             )}
+          </Button>
+        )}
+        {transcribed && !working && (
+          <Button
+            size="sm"
+            variant="secondary"
+            className="flex items-center gap-1.5"
+            aria-pressed={editing}
+            onClick={() => setEditing(!editing)}
+          >
+            <Pencil className="h-3.5 w-3.5" />
+            {t(editing ? "meetings.detail.editDone" : "meetings.detail.edit")}
+          </Button>
+        )}
+        {transcribed && !working && (
+          <Button
+            size="sm"
+            variant="secondary"
+            className="flex items-center gap-1.5"
+            disabled={job !== null}
+            onClick={() => void run(t, commands.polishMeeting(id))}
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            {t("meetings.detail.polish")}
+          </Button>
+        )}
+        {transcribed && !working && meeting.polished_by && (
+          <Button
+            size="sm"
+            variant="secondary"
+            className="flex items-center gap-1.5"
+            onClick={() => void run(t, commands.unpolishMeeting(id))}
+          >
+            <Undo2 className="h-3.5 w-3.5" />
+            {t("meetings.detail.unpolish")}
           </Button>
         )}
         {transcribed && (
@@ -195,6 +270,34 @@ export const MeetingDetailView: React.FC<MeetingDetailViewProps> = ({
           })}
         </Alert>
       )}
+      {transcribed && !working && meeting.call_end_ms != null && (
+        <Alert variant="info">
+          <div className="flex flex-wrap items-center gap-2">
+            <span>
+              {t(
+                meeting.whole
+                  ? "meetings.detail.callEndedAll"
+                  : "meetings.detail.callEnded",
+                {
+                  end: formatClock(meeting.call_end_ms),
+                  extra: formatClock(meeting.duration_ms - meeting.call_end_ms),
+                },
+              )}
+            </span>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => void transcribe(!meeting.whole)}
+            >
+              {t(
+                meeting.whole
+                  ? "meetings.detail.transcribeCall"
+                  : "meetings.detail.transcribeWhole",
+              )}
+            </Button>
+          </div>
+        </Alert>
+      )}
       {transcribed && (meeting.skipped ?? 0) > 0 && (
         <Alert variant="warning">
           {t("meetings.detail.skipped", { count: meeting.skipped })}
@@ -233,7 +336,9 @@ export const MeetingDetailView: React.FC<MeetingDetailViewProps> = ({
       {detail && transcribed && (
         <SettingsGroup>
           <div className="p-4">
-            {detail.lines.length === 0 ? (
+            {editing && !working ? (
+              <TranscriptEditor meeting={meeting} lines={detail.lines} />
+            ) : detail.lines.length === 0 ? (
               <p className="text-sm text-secondary">
                 {t("meetings.detail.noSpeech")}
               </p>

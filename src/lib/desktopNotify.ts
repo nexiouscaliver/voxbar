@@ -1,8 +1,4 @@
-import {
-  isPermissionGranted,
-  onAction,
-  sendNotification,
-} from "@tauri-apps/plugin-notification";
+import { isPermissionGranted, onAction } from "@tauri-apps/plugin-notification";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { commands, type NotificationPermissionState } from "@/bindings";
@@ -99,7 +95,8 @@ export async function notifyDesktop(body: string): Promise<void> {
     if (visible) return;
     const state = await commands.notificationPermissionState();
     if (state === "granted") {
-      await sendNotification({ title: "VoxBar", body });
+      const sent = await commands.postPersistentNotice(body, "", "");
+      if (sent.status === "error") console.warn(sent.error);
     } else if (!warnedPermissionUnavailable) {
       warnedPermissionUnavailable = true;
       console.warn(
@@ -129,12 +126,12 @@ export async function notifyDesktop(body: string): Promise<void> {
 //
 // Sending goes through ONE Rust seam (commands.postPersistentNotice,
 // src-tauri/src/persistent_notice.rs): on macOS the Rust side sends via
-// mac-notification-sys with wait_for_click, so a real content click raises
+// UNUserNotificationCenter (notify.rs), so a real content click raises
 // the main window and arrives here as the notice-notification-click event
 // (the plugin's desktop build cannot do this: it registers no action
 // listener and drops the routing payload before the OS). On other desktop
-// platforms the Rust seam forwards to the same notification plugin this
-// file's transient surface uses, so nothing diverges.
+// platforms the Rust seam forwards to the notification plugin. The
+// transient surface above goes through the same seam.
 
 export type NoticeNotificationTarget = "notifications" | "history";
 
@@ -177,8 +174,8 @@ export async function notifyDesktopPersistent(
 // { code, target } and App.tsx navigates via noticeClickSection
 // (noticeRouting.ts). Two sources feed the bus:
 // 1. NATIVE (macOS production path): the Rust send leg
-//    (src-tauri/src/persistent_notice.rs) posts through mac-notification-sys
-//    with wait_for_click; on a content click it raises the main window and
+//    (src-tauri/src/persistent_notice.rs) posts through
+//    UNUserNotificationCenter; on a content click it raises the main window and
 //    emits notice-notification-click, which attachNativeNoticeClickSource
 //    funnels into the bus.
 // 2. PLUGIN (mobile, or a future desktop plugin build that wires action

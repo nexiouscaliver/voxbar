@@ -400,12 +400,14 @@ export interface NoticeNotificationClickLike {
 // the finalized transcript lives. Anything unmapped defaults to the log.
 // Total by design: a garbage or missing target never throws and never
 // strands the click.
-export type NoticeClickSection = "notifications" | "history";
+export type NoticeClickSection = "notifications" | "history" | "meetings";
 
 export function noticeClickSection(
   click: NoticeNotificationClickLike,
 ): NoticeClickSection {
-  return click.target === "history" ? "history" : "notifications";
+  return click.target === "history" || click.target === "meetings"
+    ? click.target
+    : "notifications";
 }
 
 // KB-087: the tray copy actions' outcome dispatch. The tray menu itself

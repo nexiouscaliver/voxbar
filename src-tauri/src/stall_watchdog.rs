@@ -72,7 +72,7 @@ fn supervise(app: tauri::AppHandle) {
                     "[stall-watchdog] {what} unacquirable (probe {consecutive_stalls}/{STALL_THRESHOLD})"
                 );
                 if consecutive_stalls >= STALL_THRESHOLD {
-                    recover(&app, what);
+                    recover(what);
                 }
             }
         }
@@ -145,17 +145,17 @@ pub fn arm_exit_fuse() {
 /// The last resort: tell the user, then trade the wedged process for a
 /// fresh one. The relaunch helper is spawned BEFORE the exit and outlives
 /// this process, so ordering cannot race the single-instance handshake.
-fn recover(app: &tauri::AppHandle, what: &str) -> ! {
+fn recover(what: &str) -> ! {
     log::error!("[stall-watchdog] recovering from {what}: restarting the app");
-    let _ = mac_notification_sys::set_application(&crate::persistent_notice::sender_identity(
-        tauri::is_dev(),
-        &app.config().identifier,
-    ));
-    let mut notice = mac_notification_sys::Notification::new();
-    notice
-        .title("VoxBar recovered from an internal stall")
-        .message("Something inside VoxBar stopped responding, so it restarted itself. Dictation continues to work.");
-    let _ = notice.send();
+    // Waits until macOS has it: this process is about to end.
+    #[cfg(target_os = "macos")]
+    if let Err(e) = crate::notify::send(crate::notify::Notice {
+        title: "VoxBar recovered from an internal stall".into(),
+        body: "Something inside VoxBar stopped responding, so it restarted itself. Dictation continues to work.".into(),
+        ..Default::default()
+    }) {
+        log::warn!("[stall-watchdog] recovery notice not shown: {e}");
+    }
 
     if let Ok(exe) = std::env::current_exe() {
         // .../VoxBar.app/Contents/MacOS/voxbar -> .../VoxBar.app

@@ -120,15 +120,24 @@ pub struct Turn {
     pub speaker: u32,
 }
 
+/// What a voice's fingerprint says about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Heard {
+    Known(u32),
+    New,
+}
+
 /// The speaker model numbers voices afresh in every window. Map a window's
-/// numbers onto the meeting's by who talks at the same moment in the part
-/// both windows cover; a voice with no match there is new.
+/// numbers onto the meeting's by fingerprint, and where that cannot tell, by
+/// who talks at the same moment in the part both windows cover. A voice with
+/// no match there is new. Returns the mapping.
 pub fn stitch_window(
     known: &mut Vec<Turn>,
     window: Vec<Turn>,
     overlap: Range<usize>,
     next_speaker: &mut u32,
-) {
+    heard: &BTreeMap<u32, Heard>,
+) -> BTreeMap<u32, u32> {
     let mut shared: HashMap<(u32, u32), usize> = HashMap::new();
     for new in &window {
         for old in known.iter() {
@@ -140,9 +149,18 @@ pub fn stitch_window(
     }
     let mut pairs: Vec<_> = shared.into_iter().collect();
     pairs.sort_by_key(|&(pair, time)| (std::cmp::Reverse(time), pair));
-    let mut names: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut names: BTreeMap<u32, u32> = heard
+        .iter()
+        .filter_map(|(&new, heard)| match heard {
+            Heard::Known(old) => Some((new, *old)),
+            Heard::New => None,
+        })
+        .collect();
     for ((new, old), _) in pairs {
-        if !names.contains_key(&new) && !names.values().any(|&taken| taken == old) {
+        if heard.get(&new) != Some(&Heard::New)
+            && !names.contains_key(&new)
+            && !names.values().any(|&taken| taken == old)
+        {
             names.insert(new, old);
         }
     }
@@ -164,6 +182,7 @@ pub fn stitch_window(
         });
         known.push(turn);
     }
+    names
 }
 
 fn clamp(range: &Range<usize>, to: &Range<usize>) -> Range<usize> {
@@ -326,7 +345,7 @@ pub fn tidy_hinglish(text: &str) -> String {
     };
     let words: Vec<&str> = text
         .split_whitespace()
-        .filter(|word| !word.contains(foreign))
+        .filter(|word| !word.contains(foreign) && normalize(word) != "nan")
         .collect();
     let mut text = words.join(" ");
     while let Some(rest) = text.strip_suffix("nan") {
@@ -413,6 +432,44 @@ pub fn hears_call(mic: &[f32], call: &[f32], call_speech: &[Range<usize>]) -> bo
 }
 
 const ECHO_CORRELATION: f32 = 0.4;
+/// How much call speech decides at a time whether the mic hears it: enough
+/// to be sure, short enough to notice headphones coming off.
+const ECHO_SPEECH: usize = 30 * SAMPLE_RATE;
+
+/// The parts of the meeting where the mic hears the call.
+pub fn echo_stretches(
+    mic: &[f32],
+    call: &[f32],
+    call_speech: &[Range<usize>],
+) -> Vec<Range<usize>> {
+    let mut groups: Vec<Vec<Range<usize>>> = Vec::new();
+    let mut talked = ECHO_SPEECH;
+    for range in call_speech {
+        if talked >= ECHO_SPEECH {
+            groups.push(Vec::new());
+            talked = 0;
+        }
+        talked += range.len();
+        if let Some(group) = groups.last_mut() {
+            group.push(range.clone());
+        }
+    }
+    // A short rest cannot decide alone.
+    if talked < ECHO_SPEECH && groups.len() > 1 {
+        let rest = groups.pop().unwrap_or_default();
+        if let Some(last) = groups.last_mut() {
+            last.extend(rest);
+        }
+    }
+    groups
+        .iter()
+        .filter(|group| hears_call(mic, call, group))
+        .filter_map(|group| {
+            let end = group.last()?.end + ECHO_WINDOW_MS as usize * SAMPLE_RATE / 1000;
+            Some(group.first()?.start..end)
+        })
+        .collect()
+}
 
 fn correlation(a: &[f32], b: &[f32]) -> f32 {
     let n = a.len().min(b.len());
@@ -498,6 +555,238 @@ pub fn own_voice(
         >= MIN_OWN_FRAMES
 }
 
+/// `loudness` of nothing at all. A call app sends faint line noise even when
+/// nobody talks; exact zeros mean no app is playing.
+const DIGITAL_SILENCE: f32 = -22.9;
+/// No app playing for this long, after a call, means the call is over.
+const CALL_OVER: usize = 5 * 60 * SAMPLE_RATE;
+/// Less talk than this before the silence was not a call yet.
+const MIN_CALL: usize = 60 * SAMPLE_RATE;
+/// Goodbyes said after the other side has hung up.
+const CALL_TAIL: usize = 10 * SAMPLE_RATE;
+
+/// Where the call ended, if the recording ran on after it.
+pub fn call_end(levels: &[f32], speech: &[Range<usize>]) -> Option<usize> {
+    let mut start = 0;
+    for run in levels.chunk_by(|a, b| (*a < DIGITAL_SILENCE) == (*b < DIGITAL_SILENCE)) {
+        let at = start * FRAME;
+        start += run.len();
+        if run[0] >= DIGITAL_SILENCE || run.len() * FRAME < CALL_OVER {
+            continue;
+        }
+        let before = speech.iter().map(|r| overlap_len(r, &(0..at)));
+        if before.sum::<usize>() >= MIN_CALL {
+            return Some(at + CALL_TAIL);
+        }
+    }
+    None
+}
+
+/// How far below the user's own speaking level a clip may be, in `loudness`
+/// units (28 dB). Typing, breath and a distant room sit far lower.
+const BELOW_OWN_VOICE: f32 = 6.45;
+/// The user's level is what their loudest five seconds reach.
+const LOUDEST_FRAMES: usize = 5 * SAMPLE_RATE / FRAME;
+
+/// The quietest a mic clip may be and still be the user talking to the call.
+pub fn quietest_voice(levels: &[f32], voiced: &[bool]) -> f32 {
+    let mut voice: Vec<f32> = levels
+        .iter()
+        .zip(voiced)
+        .filter_map(|(&level, &on)| on.then_some(level))
+        .collect();
+    voice.sort_by(|a, b| b.total_cmp(a));
+    let at = LOUDEST_FRAMES.min(voice.len() / 2);
+    voice.get(at).map_or(f32::MIN, |own| own - BELOW_OWN_VOICE)
+}
+
+/// The level a clip's louder parts reach.
+pub fn clip_level(levels: &[f32], range: &Range<usize>) -> f32 {
+    let end = (range.end / FRAME).min(levels.len());
+    let mut clip = levels[(range.start / FRAME).min(end)..end].to_vec();
+    clip.sort_by(f32::total_cmp);
+    clip.get(clip.len() * 9 / 10).copied().unwrap_or(f32::MIN)
+}
+
+/// Models stuck in a loop repeat a phrase, or a syllable, without end. Keep
+/// one of each.
+pub fn unloop(text: &str) -> String {
+    const REPEATS: usize = 5;
+    const LONGEST_PHRASE: usize = 6;
+    let mut words: Vec<&str> = text
+        .split_whitespace()
+        .filter(|word| !is_stutter(word))
+        .collect();
+    let plain = |word: &str| normalize(word);
+    for size in 1..=LONGEST_PHRASE {
+        let mut at = 0;
+        while at + size * REPEATS <= words.len() {
+            let same = |copy: usize| {
+                (0..size).all(|i| plain(words[at + i]) == plain(words[at + copy * size + i]))
+            };
+            let copies = (1..)
+                .take_while(|&copy| at + (copy + 1) * size <= words.len() && same(copy))
+                .count()
+                + 1;
+            if copies >= REPEATS {
+                words.drain(at + size..at + copies * size);
+            }
+            at += 1;
+        }
+    }
+    words.join(" ")
+}
+
+/// One "word" made of a syllable over and over: "htehtehtehte...".
+fn is_stutter(word: &str) -> bool {
+    let letters: Vec<char> = word.chars().collect();
+    letters.len() >= 24
+        && (1..=6).any(|period| {
+            let same = letters.iter().zip(&letters[period..]);
+            same.filter(|(a, b)| a == b).count() * 10 >= (letters.len() - period) * 9
+        })
+}
+
+/// Everyday Hindi words in Roman letters that are not also English ones, as
+/// the Hinglish model spells them.
+const HINDI: &[&str] = &[
+    "aa", "aap", "aapka", "aapke", "aapki", "aapko", "abhi", "achchha", "achchhi", "aisa", "aise",
+    "aur", "bahut", "baat", "batao", "bhai", "bhi", "bola", "bolte", "chaahie", "chal", "chalo",
+    "dekh", "dekha", "dekho", "diya", "ek", "gaya", "gaye", "gayi", "haan", "hai", "hain", "ham",
+    "hamaare", "hamen", "ho", "hoga", "hogi", "hona", "hoon", "hota", "hote", "hoti", "isko",
+    "iska", "iske", "iski", "isse", "jab", "jaise", "ji", "jo", "ka", "kaam", "kaafi", "kahaan",
+    "kaise", "kal", "kar", "karega", "karen", "karenge", "karke", "karna", "karne", "karo",
+    "karta", "karte", "karti", "ke", "ki", "kidhar", "kis", "kisi", "kiya", "ko", "koi", "kuchh",
+    "kya", "kyon", "kyonki", "lekin", "maan", "matlab", "mein", "mera", "mere", "meri", "mujhe",
+    "na", "naam", "nahin", "pahle", "phir", "raha", "rahe", "rahi", "saare", "saath", "sab",
+    "sakta", "sakte", "se", "tab", "tha", "thi", "thik", "tum", "tumhaara", "unka", "unko", "uska",
+    "uske", "uski", "usko", "usne", "vah", "vahaan", "vaala", "vaale", "vo", "yaar", "yah",
+    "yahaan", "ya",
+];
+/// Whether a line the Hinglish model wrote holds Hindi, rather than English
+/// with a name it misheard.
+fn is_hindi(text: &str) -> bool {
+    let words: Vec<String> = text.split_whitespace().map(normalize).collect();
+    let words: Vec<&String> = words.iter().filter(|w| !w.is_empty()).collect();
+    let hindi = words.iter().filter(|w| HINDI.contains(&w.as_str())).count();
+    hindi * 7 >= words.len() && hindi > 0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Choice {
+    Hinglish,
+    English,
+    /// The Hinglish model heard nothing there.
+    Silence,
+}
+
+/// Which model to believe for a clip of mixed speech. The Hinglish model
+/// knows when nobody speaks and gets Hindi right; the English one gets
+/// English, names and terms right, but invents words for noise.
+/// `hinglish` is empty when that model was unsure of itself.
+pub fn choose(hinglish: &str, english: &str) -> Choice {
+    if is_nothing(hinglish) {
+        Choice::Silence
+    } else if english.trim().is_empty() || is_hindi(hinglish) {
+        Choice::Hinglish
+    } else {
+        Choice::English
+    }
+}
+
+/// "nan": how the Hinglish model writes a clip without speech.
+pub fn is_nothing(text: &str) -> bool {
+    let mut words = text.split_whitespace().map(normalize).peekable();
+    words.peek().is_some() && words.all(|w| w.is_empty() || w == "nan")
+}
+
+/// Fingerprints this alike are one person; below `STRANGERS` they are not.
+pub const SAME_VOICE: f32 = 0.5;
+pub const STRANGERS: f32 = 0.3;
+
+/// Whose voice this is, or `None` when it is too close to call.
+pub fn recognize(print: &[f32], voices: &BTreeMap<u32, Vec<f32>>) -> Option<Heard> {
+    let (speaker, score) = voices
+        .iter()
+        .map(|(&speaker, voice)| (speaker, super::voiceprint::alike(voice, print)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))?;
+    if score >= SAME_VOICE {
+        Some(Heard::Known(speaker))
+    } else if score < STRANGERS {
+        Some(Heard::New)
+    } else {
+        None
+    }
+}
+
+/// Check the speaker model's labels against the voices themselves: join
+/// speakers who sound the same, move clips that sound like someone else, and
+/// give voices matching nobody a speaker of their own. `prints` holds a unit
+/// vector per piece, or `None` where it is too short to tell. Returns how
+/// well each piece matches its speaker.
+pub fn settle_speakers(pieces: &mut [Turn], prints: &[Option<Vec<f32>>]) -> Vec<Option<f32>> {
+    let alike = super::voiceprint::alike;
+    let mut voices = average_voices(pieces, prints);
+    // Joining changes the averages, so start over after each.
+    while let Some((keep, drop)) = voices.iter().find_map(|(&a, x)| {
+        voices
+            .range(a + 1..)
+            .find(|(_, y)| alike(x, y) >= SAME_VOICE + 0.15)
+            .map(|(&b, _)| (a, b))
+    }) {
+        for piece in pieces.iter_mut().filter(|p| p.speaker == drop) {
+            piece.speaker = keep;
+        }
+        voices = average_voices(pieces, prints);
+    }
+    let mut next = pieces.iter().map(|p| p.speaker).max().unwrap_or(0) + 1;
+    for (piece, print) in pieces.iter_mut().zip(prints) {
+        let Some(print) = print else { continue };
+        let own = voices.get(&piece.speaker).map_or(-1.0, |v| alike(v, print));
+        if own >= STRANGERS {
+            continue;
+        }
+        let best = voices
+            .iter()
+            .map(|(&speaker, voice)| (speaker, alike(voice, print)))
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        piece.speaker = match best {
+            Some((speaker, score)) if score >= SAME_VOICE => speaker,
+            _ => {
+                voices.insert(next, print.clone());
+                next += 1;
+                next - 1
+            }
+        };
+    }
+    let voices = average_voices(pieces, prints);
+    pieces
+        .iter()
+        .zip(prints)
+        .map(|(piece, print)| Some(alike(voices.get(&piece.speaker)?, print.as_ref()?)))
+        .collect()
+}
+
+/// Each speaker's voice, averaged over their clips.
+pub fn average_voices(pieces: &[Turn], prints: &[Option<Vec<f32>>]) -> BTreeMap<u32, Vec<f32>> {
+    let mut sums: BTreeMap<u32, Vec<f32>> = BTreeMap::new();
+    for (piece, print) in pieces.iter().zip(prints) {
+        let Some(print) = print else { continue };
+        // Longer clips give truer fingerprints.
+        let weight = piece.range.len() as f32;
+        let sum = sums
+            .entry(piece.speaker)
+            .or_insert_with(|| vec![0.0; print.len()]);
+        sum.iter_mut()
+            .zip(print)
+            .for_each(|(s, x)| *s += x * weight);
+    }
+    sums.into_iter()
+        .map(|(speaker, sum)| (speaker, super::voiceprint::unit(sum)))
+        .collect()
+}
+
 /// Merge the tracks in time order, joining a speaker's consecutive lines
 /// into one paragraph.
 pub fn merge_lines(mut lines: Vec<TranscriptLine>) -> Vec<TranscriptLine> {
@@ -545,6 +834,19 @@ pub fn speaker_keys(pieces: &[Turn], separated: bool) -> Vec<String> {
             format!("s{}", at + 1)
         })
         .collect()
+}
+
+/// Close gaps in the speaker numbers. Returns old key to new.
+pub fn renumber_speakers(lines: &mut [TranscriptLine]) -> BTreeMap<String, String> {
+    let mut names = BTreeMap::new();
+    for line in lines {
+        let numbered = line.speaker.strip_prefix('s').map(str::parse::<u32>);
+        if matches!(numbered, Some(Ok(_))) {
+            let next = format!("s{}", names.len() + 1);
+            line.speaker = names.entry(line.speaker.clone()).or_insert(next).clone();
+        }
+    }
+    names
 }
 
 pub fn turn_from_ms(start_ms: i64, end_ms: i64, offset: usize, speaker: u32) -> Turn {
@@ -637,7 +939,13 @@ mod tests {
         // The second window starts at 60 s and numbers the voices the other
         // way round, plus someone new.
         let window = vec![turn(60, 80, 1), turn(80, 110, 2), turn(110, 130, 3)];
-        stitch_window(&mut known, window, 60 * S..100 * S, &mut next);
+        stitch_window(
+            &mut known,
+            window,
+            60 * S..100 * S,
+            &mut next,
+            &BTreeMap::new(),
+        );
         assert_eq!(
             known,
             vec![
@@ -808,6 +1116,12 @@ mod tests {
             *sample = if i % 2 == 0 { 0.8 } else { -0.8 };
         }
         assert!(hears_call(&envelope(&echo), &call, &speech));
+        // Headphones for the first call minute, speakers for the second.
+        let mut mic = envelope(&burst(5));
+        mic.extend(envelope(&echo[..60 * S]));
+        let both = [call.clone(), call.clone()].concat();
+        let found = echo_stretches(&mic, &both, &[0..50 * S, 60 * S..100 * S]);
+        assert_eq!(found, [60 * S..104 * S]);
         assert!(!hears_call(&envelope(&burst(5)), &call, &speech));
         assert!(!hears_call(&envelope(&vec![0.0; 60 * S]), &call, &speech));
     }
@@ -845,6 +1159,19 @@ mod tests {
     }
 
     #[test]
+    fn speaker_numbers_have_no_gaps() {
+        let mut lines = vec![
+            line("s3", 0, 1, "a"),
+            line("me", 1, 2, "b"),
+            line("s1", 2, 3, "c"),
+            line("s3", 3, 4, "d"),
+        ];
+        renumber_speakers(&mut lines);
+        let keys: Vec<&str> = lines.iter().map(|l| l.speaker.as_str()).collect();
+        assert_eq!(keys, ["s1", "me", "s2", "s1"]);
+    }
+
+    #[test]
     fn merging_orders_by_time_and_joins_one_voice() {
         let merged = merge_lines(vec![
             line("s1", 4_000, 5_000, "there."),
@@ -859,5 +1186,147 @@ mod tests {
                 line("me", 6_000, 7_000, "Hi.")
             ]
         );
+    }
+
+    #[test]
+    fn a_recording_left_running_ends_with_the_call() {
+        let minute = 60 * S / FRAME;
+        let call = |parts: &[(usize, f32)]| -> Vec<f32> {
+            parts
+                .iter()
+                .flat_map(|&(m, level)| vec![level; m * minute])
+                .collect()
+        };
+        let (talk, line_noise, nothing) = (-4.0, -16.0, -23.02);
+        let speech = [0..10 * 60 * S];
+        let levels = call(&[(10, talk), (20, line_noise), (9, nothing), (3, talk)]);
+        assert_eq!(call_end(&levels, &speech), Some(30 * 60 * S + CALL_TAIL));
+        // Quiet stretches of a call, short gaps, and waiting for it to begin
+        // are not its end.
+        assert_eq!(
+            call_end(&call(&[(10, talk), (30, line_noise)]), &speech),
+            None
+        );
+        assert_eq!(
+            call_end(&call(&[(10, talk), (4, nothing), (9, talk)]), &speech),
+            None
+        );
+        assert_eq!(
+            call_end(
+                &call(&[(9, nothing), (10, talk)]),
+                &[9 * 60 * S..19 * 60 * S]
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn typing_is_far_quieter_than_the_users_voice() {
+        // 20 s of talk at -13 dB, then ten minutes of typing at -48 dB.
+        let db = |v: f32| v / 4.343;
+        let mut levels = vec![db(-13.0); 20 * S / FRAME];
+        levels.extend(vec![db(-48.0); 600 * S / FRAME]);
+        let quietest = quietest_voice(&levels, &vec![true; levels.len()]);
+        assert!(clip_level(&levels, &(2 * S..4 * S)) >= quietest);
+        assert!(clip_level(&levels, &(60 * S..62 * S)) < quietest);
+        assert!(db(-33.0) >= quietest, "a murmured reply stays");
+        assert_eq!(quietest_voice(&[], &[]), f32::MIN);
+    }
+
+    #[test]
+    fn loops_are_cut_to_one() {
+        for (raw, kept) in [
+            ("Go. Go. Go. Go. Go. Go. Then stop.", "Go. Then stop."),
+            (
+                "Fine. you know you know you know you know you know",
+                "Fine. you know",
+            ),
+            (
+                "money, money, money, all of it",
+                "money, money, money, all of it",
+            ),
+            ("no no no", "no no no"),
+            (
+                "ahtehtehtehtehtehtehtehtehtehtehtehtehtehtehte right",
+                "right",
+            ),
+            (
+                "internationalisation-of-everything",
+                "internationalisation-of-everything",
+            ),
+            ("", ""),
+        ] {
+            assert_eq!(unloop(raw), kept);
+        }
+    }
+
+    #[test]
+    fn each_language_comes_from_the_model_that_knows_it() {
+        use Choice::*;
+        for (hinglish, english, choice) in [
+            ("Report bhej di hai.", "It's okay.", Hinglish),
+            (
+                "To vah kal office aa rahe hain client ke saath.",
+                "To a call office client.",
+                Hinglish,
+            ),
+            (
+                "The bill for 2 doctor images is due on Friday.",
+                "The build for two Docker images is due on Friday.",
+                English,
+            ),
+            // One misheard name does not make a sentence Hindi.
+            (
+                "Which of the 2 servers of post ke rest is the faster 1 here?",
+                "Which of the two servers of Postgres is the faster one here?",
+                English,
+            ),
+            ("nan", "Thank you.", Silence),
+            ("nan.", "", Silence),
+            ("", "Staging and production.", English),
+            ("Yes sir.", "", Hinglish),
+        ] {
+            assert_eq!(choose(hinglish, english), choice, "{hinglish}");
+        }
+    }
+
+    #[test]
+    fn voices_correct_the_speaker_models_labels() {
+        let voice = |angle: f32| Some(vec![angle.to_radians().cos(), angle.to_radians().sin()]);
+        // 1 and 2 are one person split in two; the last clip of 3 is someone
+        // new; a clip labelled 3 is really 1; one is too short to tell.
+        let mut pieces = vec![
+            turn(0, 10, 1),
+            turn(10, 20, 2),
+            turn(20, 40, 3),
+            turn(40, 43, 3),
+            turn(43, 46, 3),
+            turn(46, 47, 3),
+        ];
+        let prints = [
+            voice(0.0),
+            voice(10.0),
+            voice(100.0),
+            voice(5.0),
+            voice(200.0),
+            None,
+        ];
+        let matches = settle_speakers(&mut pieces, &prints);
+        let speakers: Vec<u32> = pieces.iter().map(|p| p.speaker).collect();
+        assert_eq!(speakers, [1, 1, 3, 1, 4, 3]);
+        assert!(matches[..5].iter().all(|m| m.unwrap() > 0.9));
+        assert_eq!(matches[5], None);
+    }
+
+    #[test]
+    fn a_known_voice_keeps_its_number_after_a_long_silence() {
+        let mut known = vec![turn(0, 50, 1), turn(50, 90, 2)];
+        let mut next = 3;
+        // Nobody spoke in the overlap, so only the voices can tell.
+        let heard = BTreeMap::from([(1, Heard::Known(2)), (2, Heard::New)]);
+        let window = vec![turn(110, 120, 1), turn(120, 130, 2)];
+        stitch_window(&mut known, window, 90 * S..100 * S, &mut next, &heard);
+        let speakers: Vec<u32> = known.iter().map(|t| t.speaker).collect();
+        assert_eq!(speakers, [1, 2, 2, 3]);
     }
 }

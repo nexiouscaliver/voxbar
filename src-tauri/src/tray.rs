@@ -320,6 +320,20 @@ pub fn get_icon_path(theme: AppTheme, state: TrayIconState, warning: bool) -> &'
     }
 }
 
+/// The green icon shown while a meeting is being recorded, whatever else
+/// VoxBar is doing: it is what tells the user to stop it.
+pub fn meeting_icon_path(state: TrayIconState) -> &'static str {
+    match state {
+        TrayIconState::Idle => "resources/tray_meeting.png",
+        TrayIconState::Recording => "resources/tray_meeting_recording.png",
+        TrayIconState::Transcribing => "resources/tray_meeting_transcribing.png",
+    }
+}
+
+fn is_meeting_icon(path: &str) -> bool {
+    path.starts_with("resources/tray_meeting")
+}
+
 /// Sets the recording state shown by the tray (icon + Cancel/model menu).
 pub fn set_tray_state(app: &AppHandle, state: TrayIconState) {
     let _ = sync_tray_with(app, |inner| inner.icon_state = state);
@@ -561,7 +575,11 @@ fn compute_desired(app: &AppHandle, icon_state: TrayIconState) -> TrayDesired {
     let title: Option<String> = None;
 
     TrayDesired {
-        icon_path: get_icon_path(theme, icon_state, warning),
+        icon_path: if crate::meetings::tray_state(app) == Some(true) {
+            meeting_icon_path(icon_state)
+        } else {
+            get_icon_path(theme, icon_state, warning)
+        },
         menu: MenuInputs {
             status: icon_state,
             warning,
@@ -638,7 +656,11 @@ fn apply_on_main(app: &AppHandle) {
     let mut icon_ok = false;
     if icon_changed {
         match icon {
-            Some(image) => match tray.set_icon_with_as_template(Some(image), true) {
+            // A template image is drawn in the menu bar's own colour; the
+            // meeting icon must stay green.
+            Some(image) => match tray
+                .set_icon_with_as_template(Some(image), !is_meeting_icon(desired.icon_path))
+            {
                 Ok(()) => icon_ok = true,
                 Err(err) => error!("Failed to update tray icon '{}': {err}", desired.icon_path),
             },

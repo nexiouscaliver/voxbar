@@ -10,19 +10,28 @@
 //! Each meeting is a plain folder under `<app data>/meetings`, apart from
 //! dictation history and its retention rules: only the user deletes one.
 
+#[cfg(target_os = "macos")]
+mod agent;
 mod align;
 mod capture;
 pub mod commands;
+mod listen;
 mod live;
+#[cfg(target_os = "macos")]
+pub mod mcp;
+mod pill;
 mod pipeline;
+mod polish;
 mod store;
+mod voiceprint;
+mod watch;
 
 use crate::engine_supervisor::{EngineSupervisor, LoadSpec};
 use crate::managers::model::{
     effective_language, EngineType, ModelInfo, ModelManager, HINGLISH_MODEL_ID,
 };
 use crate::managers::transcription::{meeting_engine, settings_load_spec};
-use crate::settings::get_settings;
+use crate::settings::{get_settings, AppSettings, PostProcessProvider};
 use capture::{Capture, CaptureStatus};
 use live::Live;
 use log::{error, info, warn};
@@ -36,6 +45,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use store::Store;
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
+use watch::{Reminder, Watch};
 
 pub const SPEAKER_ME: &str = "me";
 pub const SPEAKER_OTHERS: &str = "others";
@@ -60,6 +70,37 @@ pub struct MeetingSettings {
     pub live_enabled: bool,
     /// Small model for the live view. Empty: the default.
     pub live_model: String,
+    /// Where the on-screen pill sits while recording.
+    pub pill: PillPosition,
+    /// Remind the user of a recording that seems forgotten.
+    pub reminders: bool,
+    /// What corrects a transcript when the user asks for it.
+    pub polish: PolishSettings,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(default)]
+pub struct PolishSettings {
+    /// Use the server below instead of the Post Process page's engine.
+    pub own_server: bool,
+    /// An OpenAI-compatible endpoint, such as `http://localhost:8000/v1`.
+    pub base_url: String,
+    pub model: String,
+    /// Added to the built-in instructions.
+    pub instructions: String,
+}
+
+/// Where the key for the user's own server is kept, with the other keys.
+pub const POLISH_KEY: &str = "meetings";
+/// A model at home may think for a while about each part.
+const POLISH_TIMEOUT_SECS: u64 = 600;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PillPosition {
+    Off,
+    Top,
+    Bottom,
 }
 
 impl Default for MeetingSettings {
@@ -70,6 +111,9 @@ impl Default for MeetingSettings {
             separate_speakers: true,
             live_enabled: false,
             live_model: String::new(),
+            pill: PillPosition::Bottom,
+            reminders: true,
+            polish: PolishSettings::default(),
         }
     }
 }
@@ -107,6 +151,18 @@ pub struct Meeting {
     /// Clips the model could not transcribe.
     #[serde(default)]
     pub skipped: u32,
+    /// Where the call ended, when the recording ran on after it.
+    #[serde(default)]
+    pub call_end_ms: Option<i64>,
+    /// The transcript covers what was recorded after the call too.
+    #[serde(default)]
+    pub whole: bool,
+    /// The transcript was changed after the models wrote it.
+    #[serde(default)]
+    pub edited: bool,
+    /// The language model whose corrections the transcript holds.
+    #[serde(default)]
+    pub polished_by: Option<String>,
     /// Names the user gave speakers, by speaker key.
     #[serde(default)]
     pub speaker_names: BTreeMap<String, String>,
@@ -130,7 +186,7 @@ pub struct MeetingDetail {
     pub markdown: String,
 }
 
-#[derive(Debug, Clone, Serialize, Type)]
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct MeetingProgress {
     pub id: String,
     pub stage: Stage,
@@ -148,6 +204,10 @@ pub struct MeetingState {
     pub settings: MeetingSettings,
     /// Id of the model that tells voices apart.
     pub speaker_model: Option<String>,
+    /// Id of the model that writes the English parts of mixed speech.
+    pub english_model: Option<String>,
+    /// A key for the user's own correction server is saved.
+    pub polish_key: bool,
 }
 
 /// Something in [`MeetingState`] or the meeting list changed.
@@ -173,6 +233,176 @@ pub struct MeetingLiveEvent {
     pub lines: Vec<TranscriptLine>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct MeetingPolishFailedEvent {
+    pub id: String,
+    pub error: String,
+}
+
+/// The language model that corrects transcripts.
+enum Writer {
+    /// An OpenAI-compatible server, the user's or a cloud one.
+    Server {
+        provider: PostProcessProvider,
+        key: String,
+        model: String,
+        timeout_secs: u64,
+    },
+    /// The Post Process page's on-device engine.
+    OnDevice {
+        app: AppHandle,
+        settings: Box<AppSettings>,
+        model: String,
+    },
+}
+
+impl Writer {
+    fn new(app: &AppHandle, settings: &AppSettings) -> Outcome<Self> {
+        let own = &settings.meetings.polish;
+        if own.own_server {
+            let url = own.base_url.trim();
+            let valid = reqwest::Url::parse(url)
+                .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.has_host());
+            if !valid || own.model.trim().is_empty() {
+                return Err("polish-server".into());
+            }
+            let mut provider = settings
+                .post_process_provider("custom")
+                .cloned()
+                .ok_or("polish-server")?;
+            provider.base_url = url.into();
+            return Ok(Self::Server {
+                provider,
+                key: key_of(settings, POLISH_KEY),
+                model: own.model.trim().into(),
+                timeout_secs: POLISH_TIMEOUT_SECS,
+            });
+        }
+        let provider = settings
+            .active_post_process_provider()
+            .cloned()
+            .ok_or("polish-engine")?;
+        let model = settings
+            .post_process_models
+            .get(&provider.id)
+            .filter(|model| !model.trim().is_empty())
+            .cloned()
+            .ok_or("polish-engine")?;
+        if provider.base_url.starts_with("http") {
+            return Ok(Self::Server {
+                key: key_of(settings, &provider.id),
+                timeout_secs: settings
+                    .post_process_timeout_secs_for(&provider.id)
+                    .max(120),
+                provider,
+                model,
+            });
+        }
+        Ok(Self::OnDevice {
+            app: app.clone(),
+            settings: Box::new(settings.clone()),
+            model,
+        })
+    }
+
+    fn name(&self) -> String {
+        match self {
+            Self::Server { model, .. } | Self::OnDevice { model, .. } => {
+                // The file's name says enough about an on-device model.
+                model.rsplit('/').next().unwrap_or(model).into()
+            }
+        }
+    }
+
+    fn chunk_lines(&self) -> usize {
+        match self {
+            Self::Server { .. } => polish::CHUNK_LINES,
+            Self::OnDevice { .. } => polish::CHUNK_LINES_ON_DEVICE,
+        }
+    }
+
+    fn ask(
+        &self,
+        system: &str,
+        message: &str,
+        cancelled: &Arc<AtomicBool>,
+    ) -> anyhow::Result<String> {
+        let flag = Arc::clone(cancelled);
+        let is_cancelled = Arc::new(move || flag.load(Ordering::SeqCst));
+        if is_cancelled() {
+            return Err(Cancelled.into());
+        }
+        let answer = tauri::async_runtime::block_on(async {
+            let work = async {
+                match self {
+                    Self::Server {
+                        provider,
+                        key,
+                        model,
+                        timeout_secs,
+                    } => crate::llm_client::send_chat_completion_with_schema(
+                        provider,
+                        key.clone(),
+                        model,
+                        message.into(),
+                        Some(system.into()),
+                        None,
+                        matches!(provider.id.as_str(), "custom" | "openrouter"),
+                        *timeout_secs,
+                        Some(&*is_cancelled),
+                    )
+                    .await
+                    .map(|done| done.content)
+                    .map_err(|e| {
+                        let class = crate::post_process_runs::failure_class_str(e.class);
+                        warn!("The correction server failed: {class}");
+                        anyhow::anyhow!("{e}")
+                    }),
+                    Self::OnDevice { app, settings, .. } => {
+                        crate::actions::post_process_for_meeting(
+                            app,
+                            settings,
+                            message,
+                            system,
+                            is_cancelled.clone(),
+                        )
+                        .await
+                        .map(Some)
+                        // The log's run record has the engine's own reason.
+                        .ok_or_else(|| anyhow::anyhow!("polish-weak"))
+                    }
+                }
+            };
+            let stop = async {
+                while !is_cancelled() {
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                }
+            };
+            tokio::select! {
+                answer = work => answer,
+                () = stop => Err(Cancelled.into()),
+            }
+        })?;
+        answer
+            .filter(|text| !text.trim().is_empty())
+            .ok_or_else(|| anyhow::anyhow!("the model gave no answer"))
+    }
+}
+
+/// Scheme, host and port.
+fn origin(url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(url.trim()).ok()?;
+    Some(url.origin().ascii_serialization())
+}
+
+fn key_of(settings: &AppSettings, id: &str) -> String {
+    settings
+        .post_process_api_keys
+        .get(id)
+        .cloned()
+        .unwrap_or_default()
+}
+
 struct Recording {
     meeting: Meeting,
     capture: Capture,
@@ -189,6 +419,8 @@ pub struct MeetingManager {
     app: AppHandle,
     store: Store,
     recording: Mutex<Option<Recording>>,
+    /// Why the last correction by a language model failed.
+    polish_failure: Mutex<Option<String>>,
     job: Mutex<Option<Running>>,
     /// Holds the quality pass while a meeting is being recorded: the call
     /// gets the whole machine.
@@ -214,14 +446,20 @@ pub fn init(app: &AppHandle) {
     };
     let store = Store::new(root);
     store.recover();
-    app.manage(Arc::new(MeetingManager {
+    let manager = Arc::new(MeetingManager {
         app: app.clone(),
         store,
         recording: Mutex::new(None),
         job: Mutex::new(None),
+        polish_failure: Mutex::new(None),
         paused: AtomicBool::new(false),
         engine: OnceLock::new(),
-    }));
+    });
+    #[cfg(target_os = "macos")]
+    if let Ok(data) = crate::portable::app_data_dir(app) {
+        agent::listen(Arc::clone(&manager), &data);
+    }
+    app.manage(manager);
 }
 
 /// Close a recording in progress properly when VoxBar quits.
@@ -265,6 +503,67 @@ pub fn toggle(app: &AppHandle) {
     });
 }
 
+/// Id and category of the reminder, and the id of its Stop button.
+const REMINDER: &str = "meeting-reminder";
+const STOP: &str = "meeting-stop";
+const KEEP: &str = "meeting-keep";
+
+fn remind(app: &AppHandle, reminder: Reminder, elapsed_ms: u64) {
+    let settings = get_settings(app);
+    if !settings.meetings.reminders {
+        return;
+    }
+    info!("Meeting reminder: {reminder:?} at {elapsed_ms} ms");
+    let strings = crate::tray_i18n::get_tray_translations(Some(settings.app_language));
+    let body = match reminder {
+        Reminder::CallOver => strings.meeting_remind_over,
+        Reminder::Quiet => strings.meeting_remind_quiet,
+        Reminder::Long => strings.meeting_remind_long,
+    }
+    .replace("{{minutes}}", &(elapsed_ms / 60_000).to_string());
+    #[cfg(target_os = "macos")]
+    std::thread::spawn(move || {
+        use crate::notify::{Button, Notice};
+        let sent = crate::notify::send(Notice {
+            title: strings.meeting_remind_title,
+            body,
+            code: REMINDER.into(),
+            target: "meetings".into(),
+            buttons: vec![
+                Button {
+                    id: STOP,
+                    title: strings.meeting_stop,
+                },
+                Button {
+                    id: KEEP,
+                    title: strings.meeting_remind_keep,
+                },
+            ],
+            id: Some(REMINDER.into()),
+        });
+        if let Err(e) = sent {
+            warn!("The meeting reminder was not shown: {e}");
+        }
+    });
+    #[cfg(not(target_os = "macos"))]
+    let _ = (body, REMINDER, KEEP);
+}
+
+/// A button on the reminder. Returns whether it was one of ours.
+pub fn reminder_action(app: &AppHandle, action: &str) -> bool {
+    if action == STOP {
+        if let Some(manager) = app.try_state::<Arc<MeetingManager>>() {
+            let manager = Arc::clone(&manager);
+            std::thread::spawn(move || {
+                if let Err(e) = manager.stop() {
+                    error!("Stopping the meeting from its reminder failed: {e}");
+                }
+            });
+        }
+    }
+    action == STOP || action == KEEP
+}
+
 impl MeetingManager {
     pub fn is_recording(&self) -> bool {
         lock(&self.recording).is_some()
@@ -294,8 +593,19 @@ impl MeetingManager {
 
     pub fn save_settings(&self, meetings: MeetingSettings) {
         let mut settings = get_settings(&self.app);
+        let position = meetings.pill;
+        // A key goes to the server it was typed for and nowhere else.
+        if origin(&meetings.polish.base_url) != origin(&settings.meetings.polish.base_url) {
+            settings.post_process_api_keys.remove(POLISH_KEY);
+        }
         settings.meetings = meetings;
         crate::settings::write_settings(&self.app, settings);
+        if self.is_recording() {
+            match position {
+                PillPosition::Off => pill::hide(&self.app),
+                _ => pill::show(&self.app, position),
+            }
+        }
         self.changed();
     }
 
@@ -316,6 +626,11 @@ impl MeetingManager {
             job: lock(&self.job).as_ref().map(|j| j.progress.clone()),
             settings: self.settings(),
             speaker_model: model_in(&self.models(), SPEAKER_MODEL_REPO),
+            english_model: model_in(&self.models(), DEFAULT_MODEL_REPO),
+            polish_key: get_settings(&self.app)
+                .post_process_api_keys
+                .get(POLISH_KEY)
+                .is_some_and(|key| !key.is_empty()),
         }
     }
 
@@ -354,8 +669,14 @@ impl MeetingManager {
         let app = self.app.clone();
         let manager = Arc::downgrade(self);
         let stopping = AtomicBool::new(false);
+        let watch = Mutex::new(Watch::default());
         let on_status = move |status: &CaptureStatus| {
             let _ = level_event(status, lock(&live_error).clone()).emit(&app);
+            let forgotten =
+                lock(&watch).tick(status.elapsed_ms, status.mic_level, status.system_level);
+            if let Some(reminder) = forgotten {
+                remind(&app, reminder, status.elapsed_ms);
+            }
             if status.write_error.is_some() && !stopping.swap(true, Ordering::SeqCst) {
                 // From another thread: stopping joins the one calling this.
                 if let Some(manager) = manager.upgrade() {
@@ -385,6 +706,15 @@ impl MeetingManager {
         });
         drop(recording);
         self.changed();
+        let position = self.settings().pill;
+        if position != PillPosition::Off {
+            pill::show(&self.app, position);
+        }
+        // Ask now, not hours later when the reminder is due.
+        #[cfg(target_os = "macos")]
+        if self.settings().reminders {
+            std::thread::spawn(crate::notification_permission::request_if_needed);
+        }
         Ok(())
     }
 
@@ -429,6 +759,9 @@ impl MeetingManager {
             std::thread::spawn(move || live.stop());
         }
         self.paused.store(false, Ordering::SeqCst);
+        pill::hide(&self.app);
+        #[cfg(target_os = "macos")]
+        crate::notify::withdraw(REMINDER);
         let id = meeting.id.clone();
         let saved = match result {
             Ok(recorded) => {
@@ -450,7 +783,8 @@ impl MeetingManager {
         saved.map(|()| Some(id))
     }
 
-    pub fn transcribe(self: &Arc<Self>, id: &str) -> Outcome<()> {
+    /// `whole`: also what was recorded after the call ended.
+    pub fn transcribe(self: &Arc<Self>, id: &str, whole: bool) -> Outcome<()> {
         if self.is_recording() {
             return Err("recording".into());
         }
@@ -463,6 +797,15 @@ impl MeetingManager {
             Some(self.model(&id).map_err(|_| "speaker-model-missing")?.1)
         } else {
             None
+        };
+        // Mixed speech gets the English model's help when it is here.
+        let english_model = (info.id == HINGLISH_MODEL_ID)
+            .then(|| model_in(&self.models(), DEFAULT_MODEL_REPO))
+            .flatten()
+            .and_then(|id| self.model(&id).ok());
+        let model_name = match &english_model {
+            Some((english, _)) => format!("{} + {}", info.name, english.name),
+            None => info.name.clone(),
         };
         let app_settings = get_settings(&self.app);
         if app_settings.memory_pressure_guard {
@@ -477,29 +820,17 @@ impl MeetingManager {
             system: folder.join(capture::SYSTEM_FILE),
             vad: self.vad_path()?,
             model,
+            english_model: english_model.map(|(_, model)| model),
+            voiceprints: crate::portable::resolve_app_data(&self.app, "models")
+                .map_err(|e| e.to_string())?,
+            whole,
             speaker_model,
             language: language_for(&settings.language, &info),
             hinglish: writes_hinglish(&settings.language, &info),
             vocabulary: app_settings.custom_words,
         };
 
-        let cancelled = Arc::new(AtomicBool::new(false));
-        {
-            let mut job = lock(&self.job);
-            if job.is_some() {
-                return Err("busy".into());
-            }
-            *job = Some(Running {
-                progress: MeetingProgress {
-                    id: id.to_string(),
-                    stage: Stage::Listening,
-                    done: 0,
-                    total: 0,
-                },
-                cancelled: Arc::clone(&cancelled),
-            });
-        }
-        self.changed();
+        let cancelled = self.begin(id, Stage::Listening)?;
 
         let manager = Arc::clone(self);
         let id = id.to_string();
@@ -511,14 +842,7 @@ impl MeetingManager {
                     engine,
                     cancelled: &cancelled,
                     paused: &manager.paused,
-                    progress: &|stage, done, total| {
-                        if let Some(job) = lock(&manager.job).as_mut() {
-                            job.progress.stage = stage;
-                            job.progress.done = done as u32;
-                            job.progress.total = total as u32;
-                        }
-                        let _ = MeetingsChangedEvent.emit(&manager.app);
-                    },
+                    progress: &|stage, done, total| manager.progress(stage, done, total),
                 }
                 .run(plan)
             });
@@ -533,12 +857,18 @@ impl MeetingManager {
                 Ok(outcome) => {
                     info!("Meeting {id} transcribed in {:.0?}", started.elapsed());
                     meeting.status = MeetingStatus::Transcribed;
-                    meeting.model = Some(info.name);
+                    meeting.model = Some(model_name);
                     meeting.error = None;
                     meeting.skipped = outcome.skipped as u32;
+                    meeting.call_end_ms = outcome.report.call_end_ms;
+                    meeting.whole = whole;
+                    meeting.edited = false;
+                    meeting.polished_by = None;
                     // Speaker numbers are new on every run.
                     meeting.speaker_names.retain(|key, _| key == SPEAKER_ME);
-                    manager.store.save_transcript(&meeting, &outcome.lines)
+                    manager
+                        .store
+                        .save_transcript(&meeting, &outcome.lines, &outcome.report)
                 }
                 Err(e) if e.is::<Cancelled>() => Ok(()),
                 Err(e) => {
@@ -554,6 +884,113 @@ impl MeetingManager {
             manager.changed();
         });
         Ok(())
+    }
+
+    /// Claim the one job there can be. Returns its cancel flag.
+    fn begin(&self, id: &str, stage: Stage) -> Outcome<Arc<AtomicBool>> {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut job = lock(&self.job);
+        if job.is_some() {
+            return Err("busy".into());
+        }
+        *job = Some(Running {
+            progress: MeetingProgress {
+                id: id.to_string(),
+                stage,
+                done: 0,
+                total: 0,
+            },
+            cancelled: Arc::clone(&cancelled),
+        });
+        drop(job);
+        self.changed();
+        Ok(cancelled)
+    }
+
+    pub fn set_polish_key(&self, key: &str) {
+        let mut settings = get_settings(&self.app);
+        settings
+            .post_process_api_keys
+            .insert(POLISH_KEY.into(), key.trim().into());
+        crate::settings::write_settings(&self.app, settings);
+        self.changed();
+    }
+
+    /// Have a language model correct the transcript.
+    pub fn polish(self: &Arc<Self>, id: &str) -> Outcome<()> {
+        let lines = self.store.lines(id)?;
+        let app_settings = get_settings(&self.app);
+        let writer = Writer::new(&self.app, &app_settings)?;
+        let cancelled = self.begin(id, Stage::Polishing)?;
+        *lock(&self.polish_failure) = None;
+        let manager = Arc::clone(self);
+        let id = id.to_string();
+        std::thread::spawn(move || {
+            let run = std::panic::AssertUnwindSafe(|| -> anyhow::Result<()> {
+                let meeting = manager.store.load(&id).map_err(anyhow::Error::msg)?;
+                let request = polish::Request {
+                    lines: &lines,
+                    speaker: &|key| store::speaker_name(&meeting, key),
+                    vocabulary: &app_settings.custom_words,
+                    instructions: &app_settings.meetings.polish.instructions,
+                    chunk_lines: writer.chunk_lines(),
+                };
+                let polished = polish::polish(
+                    &request,
+                    &|system, message| writer.ask(system, message, &cancelled),
+                    &|done, total| manager.progress(Stage::Polishing, done, total),
+                )?;
+                manager
+                    .store
+                    .save_polished(&id, polished.lines, writer.name())
+                    .map_err(anyhow::Error::msg)
+            });
+            let result = std::panic::catch_unwind(run)
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("correcting the transcript crashed")));
+            if let Err(e) = result {
+                if !e.is::<Cancelled>() {
+                    error!("Correcting meeting {id} failed");
+                    *lock(&manager.polish_failure) = Some(format!("{e:#}"));
+                    let _ = MeetingPolishFailedEvent {
+                        id: id.clone(),
+                        error: format!("{e:#}"),
+                    }
+                    .emit(&manager.app);
+                }
+            }
+            *lock(&manager.job) = None;
+            manager.changed();
+        });
+        Ok(())
+    }
+
+    /// Ask the user's own server for a word, to see that it answers.
+    pub fn test_polish(&self) -> Outcome<String> {
+        let settings = get_settings(&self.app);
+        let writer = Writer::new(&self.app, &settings)?;
+        writer
+            .ask(
+                "Answer with one short sentence.",
+                "Say that you are ready.",
+                &Arc::new(AtomicBool::new(false)),
+            )
+            .map_err(|e| format!("{e:#}"))
+    }
+
+    pub fn unpolish(&self, id: &str) -> Outcome<()> {
+        self.not_working_on(id)?;
+        self.store.unpolish(id)?;
+        self.changed();
+        Ok(())
+    }
+
+    fn progress(&self, stage: Stage, done: usize, total: usize) {
+        if let Some(job) = lock(&self.job).as_mut() {
+            job.progress.stage = stage;
+            job.progress.done = done as u32;
+            job.progress.total = total as u32;
+        }
+        let _ = MeetingsChangedEvent.emit(&self.app);
     }
 
     pub fn cancel_transcription(&self) {
@@ -590,6 +1027,32 @@ impl MeetingManager {
         })
     }
 
+    /// Replace the transcript with an edited one. The models' version stays.
+    pub fn save_lines(&self, id: &str, lines: Vec<TranscriptLine>) -> Outcome<()> {
+        self.not_working_on(id)?;
+        self.store.save_edited(id, lines)?;
+        self.changed();
+        Ok(())
+    }
+
+    /// Undo every change since the models wrote the transcript.
+    pub fn restore_lines(&self, id: &str) -> Outcome<()> {
+        self.not_working_on(id)?;
+        self.store.restore(id)?;
+        self.changed();
+        Ok(())
+    }
+
+    fn not_working_on(&self, id: &str) -> Outcome<()> {
+        let working = lock(&self.job)
+            .as_ref()
+            .is_some_and(|j| j.progress.id == id);
+        if working {
+            return Err("busy".into());
+        }
+        Ok(())
+    }
+
     fn edit(&self, id: &str, change: impl FnOnce(&mut Meeting)) -> Outcome<()> {
         let mut meeting = self.store.load(id)?;
         change(&mut meeting);
@@ -605,15 +1068,15 @@ impl MeetingManager {
         {
             return Err("recording".into());
         }
-        if lock(&self.job)
-            .as_ref()
-            .is_some_and(|j| j.progress.id == id)
-        {
-            return Err("busy".into());
-        }
+        self.not_working_on(id)?;
         self.store.delete(id)?;
         self.changed();
         Ok(())
+    }
+
+    /// Part of the recording, both tracks together, as a WAV file.
+    pub fn clip(&self, id: &str, start_ms: i64, end_ms: i64) -> Outcome<Vec<u8>> {
+        listen::clip(&self.store.folder(id)?, start_ms, end_ms).map_err(|e| format!("{e:#}"))
     }
 
     pub fn folder(&self, id: &str) -> Outcome<PathBuf> {
@@ -678,5 +1141,79 @@ fn level_event(status: &CaptureStatus, live_error: Option<String>) -> MeetingLev
         system_error: status.system_error.clone(),
         write_error: status.write_error.clone(),
         live_error,
+    }
+}
+
+#[cfg(test)]
+mod polish_key {
+    use super::origin;
+
+    #[test]
+    fn a_key_stays_with_its_server() {
+        let home = origin("http://localhost:8000/v1");
+        assert_eq!(home, origin(" http://localhost:8000/v2 "));
+        for other in [
+            "",
+            "https://localhost:8000/v1",
+            "http://localhost:8001/v1",
+            "http://localhost.example.com:8000/v1",
+        ] {
+            assert_ne!(home, origin(other), "{other}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod polish_live {
+    use super::*;
+
+    /// `POLISH_URL`, `POLISH_MODEL` and `POLISH_LINES` (a transcript.json).
+    #[test]
+    #[ignore = "needs a language model server"]
+    fn a_real_server_corrects_a_transcript() {
+        let set = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("set {name}"));
+        let provider = PostProcessProvider {
+            id: "custom".into(),
+            label: "Test".into(),
+            base_url: set("POLISH_URL"),
+            allow_base_url_edit: true,
+            models_endpoint: None,
+            supports_structured_output: false,
+            default_timeout_secs: 60,
+        };
+        let writer = Writer::Server {
+            provider,
+            key: String::new(),
+            model: set("POLISH_MODEL"),
+            timeout_secs: POLISH_TIMEOUT_SECS,
+        };
+        let lines: Vec<TranscriptLine> =
+            serde_json::from_slice(&std::fs::read(set("POLISH_LINES")).unwrap()).unwrap();
+        let words: Vec<String> = std::env::var("POLISH_WORDS")
+            .map(|w| w.split(',').map(str::to_string).collect())
+            .unwrap_or_default();
+        let request = polish::Request {
+            lines: &lines,
+            speaker: &|key| key.to_string(),
+            vocabulary: &words,
+            instructions: "",
+            chunk_lines: polish::CHUNK_LINES,
+        };
+        let started = std::time::Instant::now();
+        let never = Arc::new(AtomicBool::new(false));
+        let polished =
+            polish::polish(&request, &|s, m| writer.ask(s, m, &never), &|_, _| {}).unwrap();
+        for (old, new) in lines.iter().zip(&polished.lines) {
+            if old.text != new.text {
+                println!("- {}\n+ {}", old.text, new.text);
+            }
+        }
+        println!(
+            "{} of {} changed, {} untouched, {:.0?}",
+            polished.changed,
+            lines.len(),
+            polished.untouched,
+            started.elapsed()
+        );
     }
 }

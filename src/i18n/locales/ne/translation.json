@@ -29,7 +29,12 @@
     "secureInputWarning": "⚠ Secure Input ले सर्टकटहरू रोकेको छ",
     "postProcessPrompt": "पोस्ट-प्रोसेस प्रम्प्ट",
     "meetingStart": "Start Recording Meeting",
-    "meetingStop": "Stop Recording Meeting"
+    "meetingStop": "Stop Recording Meeting",
+    "meetingRemindTitle": "VoxBar is still recording",
+    "meetingRemindOver": "The call seems to be over. The recording is {{minutes}} minutes long.",
+    "meetingRemindQuiet": "Nobody has spoken for a while. The recording is {{minutes}} minutes long.",
+    "meetingRemindLong": "This meeting has been recording for {{minutes}} minutes.",
+    "meetingRemindKeep": "Keep Recording"
   },
   "trayCopyOutcome": {
     "copied": "ट्रान्सक्रिप्ट क्लिपबोर्डमा प्रतिलिपि गरियो।",
@@ -1520,7 +1525,16 @@
       "accuracy": "accuracy {{score}}",
       "notDownloaded": "not downloaded",
       "download": "Download {{name}} ({{size}})",
-      "downloading": "Downloading {{name}}: {{percent}}%"
+      "downloading": "Downloading {{name}}: {{percent}}%",
+      "englishModelMissing": "English lines will be more accurate with a second model. VoxBar uses it for the English parts and Hinglish Apex for the Hindi parts.",
+      "pill": "On-screen recording pill",
+      "pillDescription": "A small timer stays on screen while a meeting is recorded. Click it for levels and Stop.",
+      "pillOff": "Off",
+      "pillTop": "Top of the screen",
+      "pillBottom": "Bottom of the screen",
+      "reminders": "Remind me if I forget to stop",
+      "remindersDescription": "A notification when the call seems over, when nobody has spoken for a while, and every hour.",
+      "whileRecording": "While recording"
     },
     "list": {
       "title": "Recordings",
@@ -1548,7 +1562,23 @@
       "model": "Transcribed with {{model}}",
       "skipped": "Some parts could not be transcribed: {{count}}.",
       "failed": "Transcription failed: {{error}}",
-      "saveName": "Save name"
+      "saveName": "Save name",
+      "callEnded": "The call ended at {{end}}, but the recording ran on for {{extra}} more. Only the call was transcribed. The full recording is kept.",
+      "callEndedAll": "The call ended at {{end}}. This transcript also covers the {{extra}} recorded after it.",
+      "transcribeWhole": "Transcribe everything",
+      "transcribeCall": "Only the call",
+      "id": "Meeting ID {{id}}. Click to copy",
+      "idCopied": "Meeting ID copied",
+      "edit": "Edit transcript",
+      "editDone": "Done",
+      "edited": "Edited",
+      "againConfirm": "This replaces the transcript, including your changes to it. The recording is not affected.",
+      "againTitle": "Transcribe again",
+      "idLabel": "ID {{id}}",
+      "polish": "Correct with AI",
+      "unpolish": "Take back AI corrections",
+      "polishedBy": "Corrected by {{model}}",
+      "polishFailed": "The transcript was not corrected: {{error}}"
     },
     "speaker": {
       "me": "Me",
@@ -1559,7 +1589,8 @@
       "listening": "Finding speech…",
       "speakers": "Working out who is speaking…",
       "transcribing": "Transcribing: {{percent}}%",
-      "paused": "Paused while recording"
+      "paused": "Paused while recording",
+      "polishing": "Correcting the words… {{percent}}%"
     },
     "errors": {
       "low-disk": "Less than 1 GB of disk space is free. Free some space before recording.",
@@ -1567,7 +1598,73 @@
       "speaker-model-missing": "Download the speaker model first, or turn off Separate speakers.",
       "memory": "Not enough free memory for this model. Close some apps or pick a smaller model.",
       "busy": "Another meeting is being transcribed.",
-      "recording": "Stop the current recording first."
+      "recording": "Stop the current recording first.",
+      "not-transcribed": "Transcribe the meeting first.",
+      "polish-server": "Enter the server URL and model name under AI corrections first.",
+      "polish-engine": "Choose an engine and a model on the Post Process page first, or use your own model under AI corrections.",
+      "polish-weak": "The model could not do it in the form it was asked for. Choose a larger one on the Post Process page, or use your own model under AI corrections."
+    },
+    "pill": {
+      "open": "Meeting recording, {{time}}. Show controls",
+      "close": "Show less",
+      "page": "Open in VoxBar",
+      "stopFailed": "Could not stop: {{error}}"
+    },
+    "edit": {
+      "undo": "Undo",
+      "restore": "Restore original",
+      "restoreConfirm": "Discard every change and go back to the transcript as it was first written?",
+      "hint": "Click any text to change it. Every change is saved at once.",
+      "find": "Find",
+      "replace": "Replace with",
+      "replaceAll": "Replace {{count}}",
+      "speakers": "Speakers",
+      "speakerLines": "Lines: {{count}}, {{time}}",
+      "merge": "Merge into…",
+      "mergeLabel": "Merge {{name}} into another speaker",
+      "lineSpeaker": "Who said this",
+      "newSpeaker": "New speaker",
+      "play": "Play this part",
+      "stop": "Stop playing",
+      "split": "Split here",
+      "join": "Join to the line above",
+      "remove": "Delete this line",
+      "removeAfter": "Delete everything after",
+      "removeBefore": "Delete everything before",
+      "more": "More",
+      "text": "What was said"
+    },
+    "polish": {
+      "title": "AI corrections",
+      "engine": "Corrected by",
+      "engineDescription": "A language model fixes misheard words, names and punctuation when you click Correct with AI. Speakers and times never change, and you can take the corrections back.",
+      "enginePage": "The Post Process engine",
+      "enginePageDescription": "Whatever is selected on the Post Process page",
+      "engineOwn": "My own model",
+      "engineOwnDescription": "Any server that speaks the OpenAI API, on this Mac or in the cloud",
+      "url": "Server URL",
+      "urlDescription": "Up to and including /v1. The transcript is sent to this address, so use https unless the server is your own.",
+      "model": "Model name",
+      "modelDescription": "As the server calls it",
+      "key": "API key",
+      "keyDescription": "Leave empty if the server needs none. Changing to another server removes it.",
+      "keySaved": "Saved. Type to replace it.",
+      "keyRemove": "Remove",
+      "instructions": "Extra instructions",
+      "instructionsDescription": "For example what the meetings are about, or names that come up. Your custom words are always included.",
+      "test": "Test",
+      "testing": "Testing…",
+      "testOk": "The model answered: {{answer}}"
+    },
+    "agents": {
+      "title": "AI agents",
+      "about": "Let an AI agent such as Claude read your meetings, so you do not have to paste transcripts. It can list and search meetings, read transcripts, listen to parts of the recording, transcribe again, and edit. The agent, and the company that runs it, sees what it reads.",
+      "claudeCode": "Claude Code",
+      "claudeCodeDescription": "Run this once in a terminal.",
+      "other": "Other agents",
+      "otherDescription": "Add this to the MCP settings of Claude Desktop, Cursor and others.",
+      "copy": "Copy",
+      "copied": "Copied"
     }
   }
 }

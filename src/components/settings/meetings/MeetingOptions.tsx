@@ -6,6 +6,7 @@ import {
   type MeetingSettings,
   type MeetingState,
   type ModelInfo,
+  type PillPosition,
 } from "@/bindings";
 import { getLanguageLabel } from "@/lib/constants/languages";
 import { formatModelSize } from "@/lib/utils/format";
@@ -93,6 +94,7 @@ export const MeetingOptions: React.FC<{ state: MeetingState }> = ({
   const model = find(settings.model);
   const liveModel = find(settings.live_model);
   const speakerModel = find(state.speaker_model);
+  const englishModel = find(state.english_model);
   const languages = model?.supported_languages ?? [];
   // A model that cannot detect the language needs one named; the backend
   // then falls back to English, so show that rather than "Automatic".
@@ -171,6 +173,17 @@ export const MeetingOptions: React.FC<{ state: MeetingState }> = ({
         />
       </SettingContainer>
 
+      {settings.model === HINGLISH_MODEL &&
+        englishModel &&
+        !englishModel.is_downloaded && (
+          <>
+            <p className="px-4 pt-2 text-xs text-secondary">
+              {t("meetings.settings.englishModelMissing")}
+            </p>
+            <DownloadRow model={englishModel} />
+          </>
+        )}
+
       <ToggleSwitch
         label={t("meetings.settings.speakers")}
         description={t("meetings.settings.speakersDescription")}
@@ -208,6 +221,45 @@ export const MeetingOptions: React.FC<{ state: MeetingState }> = ({
       {settings.live_enabled && liveModel && !liveModel.is_downloaded && (
         <DownloadRow model={liveModel} />
       )}
+    </SettingsGroup>
+  );
+};
+
+/** What reminds the user that a recording is running. */
+export const MeetingReminders: React.FC<{ state: MeetingState }> = ({
+  state,
+}) => {
+  const { t } = useTranslation();
+  const { settings } = state;
+  const save = (change: Partial<MeetingSettings>) =>
+    void run(t, commands.setMeetingSettings({ ...settings, ...change }));
+
+  return (
+    <SettingsGroup title={t("meetings.settings.whileRecording")}>
+      <SettingContainer
+        title={t("meetings.settings.pill")}
+        description={t("meetings.settings.pillDescription")}
+        descriptionMode="inline"
+        grouped
+      >
+        <Dropdown
+          options={[
+            { value: "bottom", label: t("meetings.settings.pillBottom") },
+            { value: "top", label: t("meetings.settings.pillTop") },
+            { value: "off", label: t("meetings.settings.pillOff") },
+          ]}
+          selectedValue={settings.pill ?? "bottom"}
+          onSelect={(value) => save({ pill: value as PillPosition })}
+        />
+      </SettingContainer>
+      <ToggleSwitch
+        label={t("meetings.settings.reminders")}
+        description={t("meetings.settings.remindersDescription")}
+        descriptionMode="inline"
+        grouped
+        checked={settings.reminders ?? true}
+        onChange={(checked) => save({ reminders: checked })}
+      />
     </SettingsGroup>
   );
 };
